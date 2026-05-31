@@ -1,0 +1,879 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Reco4Student — Tài liệu kỹ thuật</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Sora:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --c-bg: #0d0f12;
+    --c-surface: #141720;
+    --c-surface2: #1c2030;
+    --c-border: rgba(255,255,255,0.07);
+    --c-border2: rgba(255,255,255,0.13);
+    --c-text: #e8eaf0;
+    --c-muted: #7a8099;
+    --c-dim: #4a5068;
+    --accent: #5b7fff;
+    --accent2: #38e8c8;
+    --accent3: #f5a623;
+    --accent4: #e05c7a;
+    --accent5: #a47fff;
+    --mono: 'IBM Plex Mono', monospace;
+    --sans: 'Sora', sans-serif;
+  }
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  html { scroll-behavior: smooth; }
+  body {
+    font-family: var(--sans);
+    background: var(--c-bg);
+    color: var(--c-text);
+    font-size: 15px;
+    line-height: 1.75;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* ── NAV ── */
+  nav {
+    position: sticky; top: 0; z-index: 100;
+    background: rgba(13,15,18,0.85);
+    backdrop-filter: blur(12px);
+    border-bottom: 1px solid var(--c-border);
+    padding: 0 2rem;
+    display: flex; align-items: center; gap: 2rem; height: 56px;
+  }
+  .nav-logo { font-weight: 700; font-size: 16px; letter-spacing: -0.3px; white-space: nowrap; }
+  .nav-logo span.r { color: var(--accent); }
+  .nav-logo span.s { color: var(--accent2); }
+  .nav-links { display: flex; gap: 1.5rem; list-style: none; }
+  .nav-links a { font-size: 13px; color: var(--c-muted); text-decoration: none; transition: color .2s; }
+  .nav-links a:hover { color: var(--c-text); }
+  .nav-badge {
+    margin-left: auto;
+    font-size: 11px; font-family: var(--mono);
+    background: rgba(91,127,255,0.12); color: var(--accent);
+    border: 1px solid rgba(91,127,255,0.25);
+    padding: 3px 10px; border-radius: 20px;
+  }
+
+  /* ── LAYOUT ── */
+  .page { max-width: 1100px; margin: 0 auto; padding: 0 2rem; }
+
+  /* ── HERO ── */
+  .hero {
+    padding: 5rem 0 4rem;
+    border-bottom: 1px solid var(--c-border);
+  }
+  .hero-eyebrow {
+    font-size: 11px; font-family: var(--mono); letter-spacing: 2px; text-transform: uppercase;
+    color: var(--accent); margin-bottom: 1.25rem;
+  }
+  .hero h1 {
+    font-size: clamp(2.2rem, 5vw, 3.5rem);
+    font-weight: 700; letter-spacing: -1.5px; line-height: 1.1;
+    margin-bottom: 1.25rem;
+  }
+  .hero h1 em { font-style: normal; color: var(--accent); }
+  .hero h1 .g2 { color: var(--accent2); }
+  .hero-desc { font-size: 16px; color: var(--c-muted); max-width: 580px; line-height: 1.7; margin-bottom: 2rem; }
+  .hero-tags { display: flex; flex-wrap: wrap; gap: 8px; }
+  .tag {
+    font-size: 12px; font-family: var(--mono);
+    padding: 4px 12px; border-radius: 20px; border: 1px solid;
+  }
+  .tag-blue { color: var(--accent); border-color: rgba(91,127,255,0.3); background: rgba(91,127,255,0.08); }
+  .tag-teal { color: var(--accent2); border-color: rgba(56,232,200,0.3); background: rgba(56,232,200,0.08); }
+  .tag-amber { color: var(--accent3); border-color: rgba(245,166,35,0.3); background: rgba(245,166,35,0.08); }
+  .tag-pink { color: var(--accent4); border-color: rgba(224,92,122,0.3); background: rgba(224,92,122,0.08); }
+  .tag-purple { color: var(--accent5); border-color: rgba(164,127,255,0.3); background: rgba(164,127,255,0.08); }
+
+  /* ── SECTION ── */
+  .section { padding: 4rem 0; border-bottom: 1px solid var(--c-border); }
+  .section-label {
+    font-size: 11px; font-family: var(--mono); letter-spacing: 2px; text-transform: uppercase;
+    color: var(--c-dim); margin-bottom: 0.5rem;
+  }
+  .section-title {
+    font-size: 1.75rem; font-weight: 700; letter-spacing: -0.5px;
+    margin-bottom: 0.75rem;
+  }
+  .section-title .hl { color: var(--accent); }
+  .section-title .hl2 { color: var(--accent2); }
+  .section-desc { color: var(--c-muted); max-width: 640px; margin-bottom: 2.5rem; }
+
+  /* ── CARDS ── */
+  .card {
+    background: var(--c-surface);
+    border: 1px solid var(--c-border);
+    border-radius: 12px;
+    padding: 1.5rem;
+    transition: border-color .2s;
+  }
+  .card:hover { border-color: var(--c-border2); }
+  .card-title { font-size: 14px; font-weight: 600; margin-bottom: 0.5rem; }
+  .card-desc { font-size: 13px; color: var(--c-muted); line-height: 1.6; }
+
+  /* ── GRID ── */
+  .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px,1fr)); gap: 1rem; }
+  .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px,1fr)); gap: 1rem; }
+  .grid-4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px,1fr)); gap: 1rem; }
+
+  /* ── ARCH DIAGRAM ── */
+  .arch-wrap {
+    background: var(--c-surface);
+    border: 1px solid var(--c-border);
+    border-radius: 16px;
+    padding: 2rem;
+    margin-bottom: 2rem;
+    overflow-x: auto;
+  }
+  .arch-row { display: flex; align-items: center; gap: 0; margin-bottom: 0; }
+  .arch-box {
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 6px;
+    padding: 14px 20px;
+    border-radius: 10px;
+    border: 1px solid;
+    min-width: 130px;
+    text-align: center;
+  }
+  .arch-box .ab-icon { font-size: 22px; }
+  .arch-box .ab-title { font-size: 12px; font-weight: 600; }
+  .arch-box .ab-sub { font-size: 10px; font-family: var(--mono); opacity: 0.7; }
+  .arch-arrow {
+    flex-shrink: 0; display: flex; align-items: center; padding: 0 6px;
+    color: var(--c-dim); font-size: 18px;
+  }
+  .ab-blue { background: rgba(91,127,255,0.08); border-color: rgba(91,127,255,0.25); color: var(--accent); }
+  .ab-teal { background: rgba(56,232,200,0.08); border-color: rgba(56,232,200,0.25); color: var(--accent2); }
+  .ab-amber { background: rgba(245,166,35,0.08); border-color: rgba(245,166,35,0.25); color: var(--accent3); }
+  .ab-pink { background: rgba(224,92,122,0.08); border-color: rgba(224,92,122,0.25); color: var(--accent4); }
+  .ab-purple { background: rgba(164,127,255,0.08); border-color: rgba(164,127,255,0.25); color: var(--accent5); }
+  .ab-gray { background: rgba(255,255,255,0.04); border-color: var(--c-border2); color: var(--c-muted); }
+
+  /* ── PIPELINE VIZ ── */
+  .pipeline {
+    display: flex; align-items: stretch; gap: 0;
+    background: var(--c-surface);
+    border: 1px solid var(--c-border);
+    border-radius: 12px;
+    overflow: hidden;
+    margin-bottom: 1rem;
+  }
+  .pipe-stage {
+    flex: 1; padding: 1.25rem 1rem; position: relative;
+    border-right: 1px solid var(--c-border);
+  }
+  .pipe-stage:last-child { border-right: none; }
+  .pipe-stage::after {
+    content: '→';
+    position: absolute; right: -10px; top: 50%; transform: translateY(-50%);
+    color: var(--c-dim); font-size: 14px; z-index: 2;
+  }
+  .pipe-stage:last-child::after { display: none; }
+  .ps-op {
+    font-family: var(--mono); font-size: 11px; font-weight: 500;
+    padding: 2px 8px; border-radius: 4px; display: inline-block;
+    margin-bottom: 6px;
+  }
+  .ps-op-blue { background: rgba(91,127,255,0.15); color: var(--accent); }
+  .ps-op-teal { background: rgba(56,232,200,0.15); color: var(--accent2); }
+  .ps-op-amber { background: rgba(245,166,35,0.15); color: var(--accent3); }
+  .ps-op-pink { background: rgba(224,92,122,0.15); color: var(--accent4); }
+  .ps-op-purple { background: rgba(164,127,255,0.15); color: var(--accent5); }
+  .ps-title { font-size: 12px; font-weight: 600; margin-bottom: 3px; }
+  .ps-desc { font-size: 11px; color: var(--c-muted); line-height: 1.5; }
+
+  /* ── CODE BLOCK ── */
+  .code-block {
+    background: #0a0c10;
+    border: 1px solid var(--c-border);
+    border-radius: 10px;
+    padding: 1.25rem 1.5rem;
+    font-family: var(--mono);
+    font-size: 12.5px;
+    line-height: 1.7;
+    overflow-x: auto;
+    margin: 1rem 0;
+    color: #c9d1e0;
+  }
+  .code-block .kw { color: #78b4ff; }
+  .code-block .str { color: #98e09a; }
+  .code-block .key { color: var(--accent2); }
+  .code-block .num { color: var(--accent3); }
+  .code-block .cmt { color: var(--c-dim); font-style: italic; }
+  .code-block .fn { color: var(--accent5); }
+
+  /* ── SCHEMA TABLE ── */
+  .schema-wrap {
+    background: var(--c-surface);
+    border: 1px solid var(--c-border);
+    border-radius: 12px;
+    overflow: hidden;
+    margin-bottom: 1.5rem;
+  }
+  .schema-header {
+    display: flex; align-items: center; gap: 10px;
+    padding: 12px 16px;
+    background: rgba(255,255,255,0.03);
+    border-bottom: 1px solid var(--c-border);
+  }
+  .schema-coll-icon { font-size: 16px; }
+  .schema-coll-name { font-family: var(--mono); font-size: 13px; font-weight: 500; color: var(--accent2); }
+  .schema-coll-desc { font-size: 11px; color: var(--c-muted); margin-left: auto; }
+  table { width: 100%; border-collapse: collapse; }
+  th {
+    text-align: left; padding: 10px 16px;
+    font-size: 11px; font-family: var(--mono); color: var(--c-dim);
+    background: rgba(255,255,255,0.02);
+    border-bottom: 1px solid var(--c-border);
+    text-transform: uppercase; letter-spacing: 1px;
+  }
+  td {
+    padding: 9px 16px; font-size: 12px;
+    border-bottom: 1px solid rgba(255,255,255,0.04);
+    vertical-align: top;
+  }
+  tr:last-child td { border-bottom: none; }
+  .td-field { font-family: var(--mono); color: var(--accent2); }
+  .td-type { font-family: var(--mono); color: var(--accent3); font-size: 11px; }
+  .td-desc { color: var(--c-muted); }
+  .td-idx { font-size: 10px; font-family: var(--mono); }
+  .badge-pk { background: rgba(245,166,35,0.15); color: var(--accent3); padding: 1px 6px; border-radius: 4px; font-size: 10px; }
+  .badge-idx { background: rgba(91,127,255,0.12); color: var(--accent); padding: 1px 6px; border-radius: 4px; font-size: 10px; }
+  .badge-vec { background: rgba(164,127,255,0.15); color: var(--accent5); padding: 1px 6px; border-radius: 4px; font-size: 10px; }
+
+  /* ── FEATURE HIGHLIGHT ── */
+  .feature-highlight {
+    display: flex; gap: 1.5rem; align-items: flex-start;
+    background: var(--c-surface);
+    border: 1px solid var(--c-border);
+    border-radius: 12px;
+    padding: 1.5rem;
+    margin-bottom: 1rem;
+  }
+  .fh-icon {
+    width: 44px; height: 44px; border-radius: 10px; flex-shrink: 0;
+    display: flex; align-items: center; justify-content: center; font-size: 20px;
+  }
+  .fh-content { flex: 1; }
+  .fh-title { font-size: 14px; font-weight: 600; margin-bottom: 4px; }
+  .fh-desc { font-size: 13px; color: var(--c-muted); line-height: 1.6; }
+
+  /* ── METRIC ROW ── */
+  .metric-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px,1fr)); gap: 1px; background: var(--c-border); border-radius: 12px; overflow: hidden; border: 1px solid var(--c-border); margin-bottom: 2rem; }
+  .metric-cell {
+    background: var(--c-surface); padding: 1.25rem;
+    display: flex; flex-direction: column; gap: 4px;
+  }
+  .metric-value { font-size: 1.6rem; font-weight: 700; letter-spacing: -0.5px; }
+  .metric-label { font-size: 11px; color: var(--c-muted); }
+
+  /* ── DIVIDER ── */
+  .divider { height: 1px; background: var(--c-border); margin: 2rem 0; }
+
+  /* ── SCORING VIZ ── */
+  .score-bar-wrap { margin-bottom: 1rem; }
+  .score-bar-label { display: flex; justify-content: space-between; font-size: 12px; margin-bottom: 4px; }
+  .score-bar-track { height: 6px; background: rgba(255,255,255,0.07); border-radius: 3px; overflow: hidden; }
+  .score-bar-fill { height: 100%; border-radius: 3px; transition: width 1s ease; }
+
+  /* ── FLOW STEP ── */
+  .flow-steps { display: flex; flex-direction: column; gap: 0; }
+  .flow-step { display: flex; gap: 1rem; align-items: flex-start; padding: 1rem 0; border-bottom: 1px solid var(--c-border); }
+  .flow-step:last-child { border-bottom: none; }
+  .flow-step-num {
+    width: 28px; height: 28px; border-radius: 50%; flex-shrink: 0;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 12px; font-weight: 700; font-family: var(--mono);
+    margin-top: 2px;
+  }
+  .flow-step-content { flex: 1; }
+  .flow-step-title { font-size: 13px; font-weight: 600; margin-bottom: 2px; }
+  .flow-step-desc { font-size: 12px; color: var(--c-muted); }
+  .flow-step-code { font-family: var(--mono); font-size: 11px; color: var(--accent); background: rgba(91,127,255,0.08); padding: 2px 7px; border-radius: 4px; display: inline-block; margin-top: 4px; }
+
+  /* ── FOOTER ── */
+  footer {
+    padding: 3rem 0;
+    text-align: center;
+    font-size: 12px; color: var(--c-dim);
+  }
+
+  @media (max-width: 640px) {
+    .page { padding: 0 1rem; }
+    .hero { padding: 3rem 0 2.5rem; }
+    nav { padding: 0 1rem; }
+    .nav-links { display: none; }
+    .pipeline { flex-direction: column; }
+    .pipe-stage::after { display: none; }
+    .arch-wrap { overflow-x: scroll; }
+  }
+</style>
+</head>
+<body>
+
+<nav>
+  <div class="nav-logo">♻️ <span class="r">Reco</span><span class="s">4Student</span></div>
+  <ul class="nav-links">
+    <li><a href="#mvp">MVP</a></li>
+    <li><a href="#architecture">Kiến trúc</a></li>
+    <li><a href="#schema">Data Schema</a></li>
+    <li><a href="#vector">Vector Search</a></li>
+    <li><a href="#pipeline">Aggregation</a></li>
+    <li><a href="#scoring">Scoring</a></li>
+  </ul>
+  <div class="nav-badge">MongoDB Mini Hackathon 2026</div>
+</nav>
+
+<!-- HERO -->
+<div class="page">
+<section class="hero">
+  <div class="hero-eyebrow">TÀI LIỆU KỸ THUẬT</div>
+  <h1>Hệ thống gợi ý đồ cũ<br><em>thông minh</em> cho <span class="g2">sinh viên</span></h1>
+  <p class="hero-desc">Recommendation Engine kết hợp MongoDB Vector Search, Aggregation Pipeline, và AI Agent — giúp sinh viên tìm đồ second-hand phù hợp nhanh, chính xác và cá nhân hóa.</p>
+  <div class="hero-tags">
+    <span class="tag tag-blue">MongoDB Vector Search</span>
+    <span class="tag tag-teal">Aggregation Pipeline</span>
+    <span class="tag tag-amber">FastAPI + Next.js</span>
+    <span class="tag tag-pink">Hybrid RRF Search</span>
+    <span class="tag tag-purple">LLaMA 3.3 70B (Groq)</span>
+    <span class="tag tag-blue">Sentence Transformers</span>
+  </div>
+</section>
+
+<!-- MVP -->
+<section class="section" id="mvp">
+  <div class="section-label">01 — MVP</div>
+  <h2 class="section-title">Phạm vi <span class="hl">MVP</span></h2>
+  <p class="section-desc">Hệ thống được xây dựng với 3 tính năng cốt lõi trong 48 giờ hackathon.</p>
+
+  <div class="grid-3">
+    <div class="card">
+      <div class="card-title" style="color:var(--accent)">🤖 AI Shopping Copilot</div>
+      <div class="card-desc">Chat interface hiểu ngôn ngữ tự nhiên (tiếng Việt). LLM phân tích intent → extract category, budget, location, brand, persona → real-time search với context persistence multi-turn.</div>
+    </div>
+    <div class="card">
+      <div class="card-title" style="color:var(--accent2)">🔍 Hybrid Recommendation</div>
+      <div class="card-desc">Kết hợp Vector Search (semantic similarity) + Collaborative Filtering (user behavior) + Freshness + Price Fit. Rerank với RRF và Diversity Bonus. Deal Score 0–100.</div>
+    </div>
+    <div class="card">
+      <div class="card-title" style="color:var(--accent3)">👆 Swipe & Feedback Loop</div>
+      <div class="card-desc">Tinder-style Swipe Deck. Like/skip ghi vào feedback_logs, tác động trực tiếp vào recommendation tiếp theo — loại bỏ items bị skip, boost user embedding từ items được like.</div>
+    </div>
+  </div>
+
+  <div style="margin-top: 1.5rem;" class="metric-row">
+    <div class="metric-cell"><div class="metric-value" style="color:var(--accent)">6</div><div class="metric-label">Danh mục sản phẩm</div></div>
+    <div class="metric-cell"><div class="metric-value" style="color:var(--accent2)">4</div><div class="metric-label">Persona người dùng</div></div>
+    <div class="metric-cell"><div class="metric-value" style="color:var(--accent3)">5</div><div class="metric-label">Collections MongoDB</div></div>
+    <div class="metric-cell"><div class="metric-value" style="color:var(--accent4)">8</div><div class="metric-label">REST Endpoints</div></div>
+    <div class="metric-cell"><div class="metric-value" style="color:var(--accent5)">2</div><div class="metric-label">Atlas Search Index</div></div>
+  </div>
+</section>
+
+<!-- ARCHITECTURE -->
+<section class="section" id="architecture">
+  <div class="section-label">02 — KIẾN TRÚC</div>
+  <h2 class="section-title">Kiến trúc <span class="hl">hệ thống</span></h2>
+  <p class="section-desc">Three-tier architecture: Next.js frontend → FastAPI backend → MongoDB Atlas. Toàn bộ AI/ML logic nằm ở tầng backend và database.</p>
+
+  <div class="arch-wrap">
+    <!-- Tier 1: User -->
+    <div style="margin-bottom: 24px;">
+      <div style="font-size:11px;font-family:var(--mono);color:var(--c-dim);text-transform:uppercase;letter-spacing:1.5px;margin-bottom:12px;">Tầng 1 — Frontend (Next.js 15)</div>
+      <div style="display:flex;gap:10px;flex-wrap:wrap;">
+        <div class="arch-box ab-gray"><span class="ab-icon">🏠</span><span class="ab-title">Home Feed</span><span class="ab-sub">page.tsx</span></div>
+        <div class="arch-box ab-gray"><span class="ab-icon">🤖</span><span class="ab-title">AI Copilot</span><span class="ab-sub">AIChat.tsx</span></div>
+        <div class="arch-box ab-gray"><span class="ab-icon">👆</span><span class="ab-title">Swipe Deck</span><span class="ab-sub">SwipeDeck.tsx</span></div>
+        <div class="arch-box ab-gray"><span class="ab-icon">📊</span><span class="ab-title">Dashboard</span><span class="ab-sub">dashboard/</span></div>
+        <div class="arch-box ab-gray"><span class="ab-icon">📦</span><span class="ab-title">Item Detail</span><span class="ab-sub">item/[id]/</span></div>
+      </div>
+    </div>
+
+    <div style="display:flex;align-items:center;gap:8px;margin-bottom:24px;color:var(--c-dim);font-size:12px;font-family:var(--mono);">
+      <span style="flex:1;height:1px;background:var(--c-border);"></span>
+      REST API / JSON &nbsp;→&nbsp; http://localhost:8006
+      <span style="flex:1;height:1px;background:var(--c-border);"></span>
+    </div>
+
+    <!-- Tier 2: Backend -->
+    <div style="margin-bottom: 24px;">
+      <div style="font-size:11px;font-family:var(--mono);color:var(--c-dim);text-transform:uppercase;letter-spacing:1.5px;margin-bottom:12px;">Tầng 2 — Backend (FastAPI)</div>
+      <div style="display:flex;gap:10px;flex-wrap:wrap;">
+        <div class="arch-box ab-blue"><span class="ab-icon">🧠</span><span class="ab-title">AI Agent</span><span class="ab-sub">agent.py</span></div>
+        <div class="arch-box ab-teal"><span class="ab-icon">🔍</span><span class="ab-title">Recommender</span><span class="ab-sub">recommender_service.py</span></div>
+        <div class="arch-box ab-purple"><span class="ab-icon">📐</span><span class="ab-title">Embedder</span><span class="ab-sub">SentenceTransformer</span></div>
+        <div class="arch-box ab-amber"><span class="ab-icon">⚡</span><span class="ab-title">API Router</span><span class="ab-sub">main.py</span></div>
+      </div>
+    </div>
+
+    <div style="display:flex;align-items:center;gap:8px;margin-bottom:24px;color:var(--c-dim);font-size:12px;font-family:var(--mono);">
+      <span style="flex:1;height:1px;background:var(--c-border);"></span>
+      MongoDB Driver (PyMongo 4.x) / Atlas Connection String
+      <span style="flex:1;height:1px;background:var(--c-border);"></span>
+    </div>
+
+    <!-- Tier 3: MongoDB -->
+    <div>
+      <div style="font-size:11px;font-family:var(--mono);color:var(--c-dim);text-transform:uppercase;letter-spacing:1.5px;margin-bottom:12px;">Tầng 3 — MongoDB Atlas</div>
+      <div style="display:flex;gap:10px;flex-wrap:wrap;">
+        <div class="arch-box ab-teal"><span class="ab-icon">🗃️</span><span class="ab-title">items</span><span class="ab-sub">Vector + Text Index</span></div>
+        <div class="arch-box ab-teal"><span class="ab-icon">👤</span><span class="ab-title">users</span><span class="ab-sub">Profiles</span></div>
+        <div class="arch-box ab-teal"><span class="ab-icon">🔗</span><span class="ab-title">interactions</span><span class="ab-sub">Behavior Log</span></div>
+        <div class="arch-box ab-teal"><span class="ab-icon">💬</span><span class="ab-title">feedback_logs</span><span class="ab-sub">Like/Skip</span></div>
+        <div class="arch-box ab-teal"><span class="ab-icon">📝</span><span class="ab-title">recommendation_logs</span><span class="ab-sub">Audit Trail</span></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="grid-2">
+    <div class="feature-highlight">
+      <div class="fh-icon" style="background:rgba(91,127,255,0.12);">🌐</div>
+      <div class="fh-content">
+        <div class="fh-title">External AI — Groq API</div>
+        <div class="fh-desc">LLaMA 3.3 70B Versatile qua Groq Cloud. Xử lý NLU: phân tích intent, extract entity, generate response tiếng Việt. JSON-mode response, temperature=0.1.</div>
+      </div>
+    </div>
+    <div class="feature-highlight">
+      <div class="fh-icon" style="background:rgba(56,232,200,0.12);">📐</div>
+      <div class="fh-content">
+        <div class="fh-title">Embedding Model — all-MiniLM-L6-v2</div>
+        <div class="fh-desc">Sentence Transformers chạy local. Encode text → 384-dim float vector. Dùng cho cả item embedding lúc index và query embedding lúc search.</div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- DATA SCHEMA -->
+<section class="section" id="schema">
+  <div class="section-label">03 — DATA SCHEMA</div>
+  <h2 class="section-title">Kiến trúc dữ liệu <span class="hl2">MongoDB</span></h2>
+  <p class="section-desc">5 collections với schema được tối ưu cho Vector Search và Aggregation Pipeline. Tất cả index được tạo qua <code style="font-family:var(--mono);font-size:12px;color:var(--accent)">create_indexes.py</code>.</p>
+
+  <!-- Collection: items -->
+  <div class="schema-wrap">
+    <div class="schema-header">
+      <span class="schema-coll-icon">🗃️</span>
+      <span class="schema-coll-name">db.items</span>
+      <span class="schema-coll-desc">Collection chính — sản phẩm đồ cũ</span>
+    </div>
+    <table>
+      <thead>
+        <tr><th>Field</th><th>Type</th><th>Index</th><th>Mô tả</th></tr>
+      </thead>
+      <tbody>
+        <tr><td class="td-field">item_id</td><td class="td-type">String</td><td><span class="badge-pk">PK</span></td><td class="td-desc">UUID định danh duy nhất</td></tr>
+        <tr><td class="td-field">url</td><td class="td-type">String</td><td><span class="badge-idx">Unique</span></td><td class="td-desc">URL gốc từ Chợ Tốt / FB Marketplace</td></tr>
+        <tr><td class="td-field">title</td><td class="td-type">String</td><td><span class="badge-idx">Text</span></td><td class="td-desc">Tiêu đề bài đăng — full-text indexed</td></tr>
+        <tr><td class="td-field">description</td><td class="td-type">String</td><td><span class="badge-idx">Text</span></td><td class="td-desc">Mô tả chi tiết — full-text indexed</td></tr>
+        <tr><td class="td-field">price</td><td class="td-type">Number|String</td><td></td><td class="td-desc">Giá (VND). parse_price() normalize về float</td></tr>
+        <tr><td class="td-field">category</td><td class="td-type">String</td><td><span class="badge-idx">B-Tree</span></td><td class="td-desc">laptop-cu | dien-thoai-cu | sach-giao-trinh | ban-ghe-hoc-tap | phu-kien | do-gia-dung</td></tr>
+        <tr><td class="td-field">location</td><td class="td-type">String</td><td><span class="badge-idx">Compound</span></td><td class="td-desc">Quận/Thành phố. Compound index (category, location)</td></tr>
+        <tr><td class="td-field">images</td><td class="td-type">Array&lt;String&gt;</td><td></td><td class="td-desc">Danh sách URL ảnh</td></tr>
+        <tr><td class="td-field">source</td><td class="td-type">String</td><td></td><td class="td-desc">chotnot | facebook | other</td></tr>
+        <tr><td class="td-field">condition</td><td class="td-type">String</td><td></td><td class="td-desc">Tình trạng: Mới / Tốt / Cũ</td></tr>
+        <tr><td class="td-field">date_posted</td><td class="td-type">String</td><td></td><td class="td-desc">Ngày đăng (YYYY-MM-DD). Dùng cho freshness_score()</td></tr>
+        <tr><td class="td-field">crawled_at</td><td class="td-type">DateTime</td><td><span class="badge-idx">B-Tree</span></td><td class="td-desc">Thời điểm crawl — index DESC cho "Mới đăng"</td></tr>
+        <tr><td class="td-field" style="color:var(--accent5)">embedding</td><td class="td-type">Array&lt;Float&gt;</td><td><span class="badge-vec">Vector</span></td><td class="td-desc"><strong style="color:var(--accent5)">384-dim vector</strong>. Atlas Vector Search index "items_embedding_index" (cosine similarity). Sparse index trên regular MongoDB.</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <!-- Collection: users -->
+  <div class="schema-wrap">
+    <div class="schema-header">
+      <span class="schema-coll-icon">👤</span>
+      <span class="schema-coll-name">db.users</span>
+      <span class="schema-coll-desc">Profile người dùng</span>
+    </div>
+    <table>
+      <thead><tr><th>Field</th><th>Type</th><th>Index</th><th>Mô tả</th></tr></thead>
+      <tbody>
+        <tr><td class="td-field">user_id</td><td class="td-type">String</td><td><span class="badge-pk">PK</span></td><td class="td-desc">U00001, U00002, ...</td></tr>
+        <tr><td class="td-field">name</td><td class="td-type">String</td><td></td><td class="td-desc">Tên hiển thị</td></tr>
+        <tr><td class="td-field">persona</td><td class="td-type">String</td><td></td><td class="td-desc">student_cs | student | office | freelancer</td></tr>
+        <tr><td class="td-field">preferred_categories</td><td class="td-type">Array&lt;String&gt;</td><td></td><td class="td-desc">Danh mục ưu thích — dùng để build user_embedding ban đầu</td></tr>
+        <tr><td class="td-field">location</td><td class="td-type">String</td><td></td><td class="td-desc">Quận/TP mặc định</td></tr>
+        <tr><td class="td-field">budget_range</td><td class="td-type">Object</td><td></td><td class="td-desc">{min, max} — dùng cho price_fit_score()</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <!-- Collection: interactions -->
+  <div class="schema-wrap">
+    <div class="schema-header">
+      <span class="schema-coll-icon">🔗</span>
+      <span class="schema-coll-name">db.interactions</span>
+      <span class="schema-coll-desc">Log hành vi người dùng — dùng cho Collaborative Filtering</span>
+    </div>
+    <table>
+      <thead><tr><th>Field</th><th>Type</th><th>Index</th><th>Mô tả</th></tr></thead>
+      <tbody>
+        <tr><td class="td-field">user_id</td><td class="td-type">String</td><td><span class="badge-idx">B-Tree</span></td><td class="td-desc">Ref → users.user_id. Index cho $match trong CF pipeline</td></tr>
+        <tr><td class="td-field">item_url</td><td class="td-type">String</td><td><span class="badge-idx">B-Tree</span></td><td class="td-desc">Ref → items.url. Dùng $in để lookup similar users</td></tr>
+        <tr><td class="td-field">event_type</td><td class="td-type">String</td><td><span class="badge-idx">Compound</span></td><td class="td-desc">view(1) | click(2) | save(3) | chat(4) | purchase(5). Weight trong EVENT_WEIGHTS</td></tr>
+        <tr><td class="td-field">timestamp</td><td class="td-type">DateTime</td><td></td><td class="td-desc">ISO 8601</td></tr>
+        <tr><td class="td-field">price</td><td class="td-type">Number</td><td></td><td class="td-desc">Giá tại thời điểm interact — dùng tính avg_price cho price_fit</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <!-- Collection: feedback_logs -->
+  <div class="schema-wrap">
+    <div class="schema-header">
+      <span class="schema-coll-icon">💬</span>
+      <span class="schema-coll-name">db.feedback_logs</span>
+      <span class="schema-coll-desc">Explicit feedback từ Swipe Deck</span>
+    </div>
+    <table>
+      <thead><tr><th>Field</th><th>Type</th><th>Index</th><th>Mô tả</th></tr></thead>
+      <tbody>
+        <tr><td class="td-field">user_id</td><td class="td-type">String</td><td><span class="badge-idx">B-Tree</span></td><td class="td-desc">Index cho lookup per-user feedback</td></tr>
+        <tr><td class="td-field">item_id</td><td class="td-type">String</td><td></td><td class="td-desc">item_id của sản phẩm</td></tr>
+        <tr><td class="td-field">item_url</td><td class="td-type">String</td><td></td><td class="td-desc">URL để join với items collection</td></tr>
+        <tr><td class="td-field">action</td><td class="td-type">Enum</td><td></td><td class="td-desc">like | skip | dislike | cheaper | closer | similar | more_diverse. Validated bằng FeedbackAction Enum.</td></tr>
+        <tr><td class="td-field">timestamp</td><td class="td-type">String</td><td></td><td class="td-desc">ISO 8601 UTC</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div style="margin-top: 1rem; padding: 1rem 1.25rem; background: rgba(164,127,255,0.06); border: 1px solid rgba(164,127,255,0.2); border-radius: 10px; font-size: 13px; color: var(--c-muted);">
+    <strong style="color: var(--accent5)">Atlas Search Indexes:</strong>&nbsp;
+    <code style="font-family:var(--mono);font-size:11px;color:var(--accent2)">items_embedding_index</code> — Vector Search index, field: <code style="font-family:var(--mono);font-size:11px;">embedding</code>, cosine similarity, dims: 384, numDimensions: 384.&nbsp;
+    <code style="font-family:var(--mono);font-size:11px;color:var(--accent2)">title_text_desc_text_idx</code> — Text index trên <code style="font-family:var(--mono);font-size:11px;">title</code> + <code style="font-family:var(--mono);font-size:11px;">description</code> cho $text search.
+  </div>
+</section>
+
+<!-- VECTOR SEARCH -->
+<section class="section" id="vector">
+  <div class="section-label">04 — VECTOR SEARCH</div>
+  <h2 class="section-title">MongoDB <span class="hl">Vector Search</span></h2>
+  <p class="section-desc">Semantic search sử dụng $vectorSearch stage trong Aggregation Pipeline. Hỗ trợ ANN (Approximate Nearest Neighbor) với pre-filtering.</p>
+
+  <div class="grid-2" style="margin-bottom: 2rem;">
+    <div>
+      <div style="font-size: 13px; font-weight: 600; margin-bottom: 1rem; color: var(--accent2)">Cách hoạt động</div>
+      <div class="flow-steps">
+        <div class="flow-step">
+          <div class="flow-step-num" style="background:rgba(91,127,255,0.15);color:var(--accent)">1</div>
+          <div class="flow-step-content">
+            <div class="flow-step-title">Encode query text → embedding</div>
+            <div class="flow-step-desc">SentenceTransformer("all-MiniLM-L6-v2").encode(text) → float[384]. normalize_embeddings=True để cosine distance = dot product.</div>
+            <div class="flow-step-code">model.encode(query, normalize_embeddings=True)</div>
+          </div>
+        </div>
+        <div class="flow-step">
+          <div class="flow-step-num" style="background:rgba(56,232,200,0.15);color:var(--accent2)">2</div>
+          <div class="flow-step-content">
+            <div class="flow-step-title">$vectorSearch với pre-filter</div>
+            <div class="flow-step-desc">numCandidates=200 (ANN search space). limit=100. Pre-filter theo category khi có — giảm latency, tăng precision.</div>
+            <div class="flow-step-code">filter: {category: {$eq: "laptop-cu"}}</div>
+          </div>
+        </div>
+        <div class="flow-step">
+          <div class="flow-step-num" style="background:rgba(245,166,35,0.15);color:var(--accent3)">3</div>
+          <div class="flow-step-content">
+            <div class="flow-step-title">Extract vectorSearchScore</div>
+            <div class="flow-step-desc">$addFields với $meta: "vectorSearchScore". Score [0,1] — cosine similarity giữa query embedding và item embedding.</div>
+            <div class="flow-step-code">semanticScore: {$meta: "vectorSearchScore"}</div>
+          </div>
+        </div>
+        <div class="flow-step">
+          <div class="flow-step-num" style="background:rgba(224,92,122,0.15);color:var(--accent4)">4</div>
+          <div class="flow-step-content">
+            <div class="flow-step-title">Fallback khi pre-filter fail</div>
+            <div class="flow-step-desc">Nếu Atlas index chưa hỗ trợ pre-filter, bỏ filter và lọc client-side. Đảm bảo graceful degradation.</div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div>
+      <div style="font-size: 13px; font-weight: 600; margin-bottom: 1rem; color: var(--accent)">Pipeline code</div>
+      <div class="code-block"><span class="cmt"># search_items() — $vectorSearch với pre-filter</span>
+vs_stage = {
+  <span class="str">"$vectorSearch"</span>: {
+    <span class="key">"index"</span>: <span class="str">"items_embedding_index"</span>,
+    <span class="key">"path"</span>: <span class="str">"embedding"</span>,
+    <span class="key">"queryVector"</span>: query_emb,   <span class="cmt"># float[384]</span>
+    <span class="key">"numCandidates"</span>: <span class="num">200</span>,
+    <span class="key">"limit"</span>: <span class="num">100</span>,
+  }
+}
+<span class="kw">if</span> category:
+  vs_stage[<span class="str">"$vectorSearch"</span>][<span class="str">"filter"</span>] = {
+    <span class="str">"category"</span>: {<span class="str">"$eq"</span>: category}
+  }
+
+pipeline = [
+  vs_stage,
+  {<span class="str">"$addFields"</span>: {
+    <span class="str">"semanticScore"</span>: {<span class="str">"$meta"</span>: <span class="str">"vectorSearchScore"</span>}
+  }},
+  {<span class="str">"$project"</span>: {<span class="str">"_id"</span>: <span class="num">0</span>, <span class="str">"embedding"</span>: <span class="num">0</span>}},
+]
+
+results = <span class="fn">list</span>(db[<span class="str">"items"</span>].aggregate(pipeline))</div>
+    </div>
+  </div>
+
+  <!-- Hybrid Search -->
+  <div style="margin-top: 2rem; margin-bottom: 1rem;">
+    <div style="font-size: 13px; font-weight: 600; margin-bottom: 0.75rem; color: var(--accent4)">Hybrid Search — RRF Fusion</div>
+    <p style="font-size: 13px; color: var(--c-muted); margin-bottom: 1rem;">hybrid_search() kết hợp $vectorSearch và $text search qua Reciprocal Rank Fusion (RRF). Item xuất hiện trong cả hai list sẽ được score cao hơn.</p>
+  </div>
+
+  <div class="pipeline">
+    <div class="pipe-stage">
+      <span class="ps-op ps-op-blue">$vectorSearch</span>
+      <div class="ps-title">Vector list</div>
+      <div class="ps-desc">384-dim cosine ANN. numCandidates=200, limit=100. vs_score=[0,1]</div>
+    </div>
+    <div class="pipe-stage">
+      <span class="ps-op ps-op-teal">$text</span>
+      <div class="ps-title">Text list</div>
+      <div class="ps-desc">Full-text search trên title+description. textScore từ TF-IDF. Fallback: $regex</div>
+    </div>
+    <div class="pipe-stage">
+      <span class="ps-op ps-op-amber">RRF Merge</span>
+      <div class="ps-title">Fusion</div>
+      <div class="ps-desc">rrf_score += 1/(k+rank). k=60. Items trong cả 2 list được cộng dồn</div>
+    </div>
+    <div class="pipe-stage">
+      <span class="ps-op ps-op-pink">Sort</span>
+      <div class="ps-title">Rerank</div>
+      <div class="ps-desc">Sort descending theo rrf_score. Trả top_n items với vs_score + ts_score + rrf_score</div>
+    </div>
+  </div>
+
+  <div class="code-block"><span class="cmt"># RRF Merge — hybrid_search()</span>
+rrf_k = <span class="num">60</span>
+combined = {}
+
+<span class="cmt"># Vector search ranks</span>
+<span class="kw">for</span> rank, item <span class="kw">in</span> <span class="fn">enumerate</span>(vector_results):
+    rrf = <span class="num">1.0</span> / (rrf_k + rank + <span class="num">1</span>)
+    combined[item[<span class="str">"item_id"</span>]] = {<span class="str">"item"</span>: item, <span class="str">"rrf_score"</span>: rrf, <span class="str">"vs_score"</span>: ...}
+
+<span class="cmt"># Text search ranks — cộng dồn nếu đã có</span>
+<span class="kw">for</span> rank, item <span class="kw">in</span> <span class="fn">enumerate</span>(text_results):
+    rrf = <span class="num">1.0</span> / (rrf_k + rank + <span class="num">1</span>)
+    <span class="kw">if</span> item[<span class="str">"item_id"</span>] <span class="kw">in</span> combined:
+        combined[item[<span class="str">"item_id"</span>]][<span class="str">"rrf_score"</span>] += rrf  <span class="cmt"># Double presence bonus</span>
+    <span class="kw">else</span>:
+        combined[item[<span class="str">"item_id"</span>]] = {<span class="str">"item"</span>: item, <span class="str">"rrf_score"</span>: rrf, ...}</div>
+
+  <!-- User Embedding -->
+  <div style="margin-top: 2rem;">
+    <div style="font-size: 13px; font-weight: 600; margin-bottom: 0.75rem; color: var(--accent5)">User Embedding — Xây dựng sở thích người dùng</div>
+    <p style="font-size: 13px; color: var(--c-muted); margin-bottom: 1rem;">build_user_embedding() tổng hợp sở thích từ preferred_categories, interaction history và explicit feedback, rồi tính weighted average embedding.</p>
+    <div class="code-block"><span class="cmt"># build_user_embedding() — weighted average</span>
+embeds = []
+
+<span class="cmt"># 1. Category preferences → category description embedding</span>
+<span class="kw">for</span> cat <span class="kw">in</span> user[<span class="str">"preferred_categories"</span>]:
+    text = CATEGORY_DESCRIPTIONS[cat]
+    embeds.extend(model.encode([text]).tolist())
+
+<span class="cmt"># 2. Interaction history — event_weight lần lặp</span>
+<span class="kw">for</span> iao <span class="kw">in</span> all_interactions:
+    item = url_to_item.get(iao[<span class="str">"item_url"</span>])
+    <span class="kw">if</span> item <span class="kw">and</span> item.get(<span class="str">"embedding"</span>):
+        w = iao.get(<span class="str">"_feedback_weight"</span>) <span class="kw">or</span> EVENT_WEIGHTS[iao[<span class="str">"event_type"</span>]]
+        embeds.extend([item[<span class="str">"embedding"</span>]] * w)  <span class="cmt"># purchase=5x, chat=4x</span>
+
+<span class="cmt"># Normalized average → user embedding</span>
+avg = [<span class="fn">sum</span>(vals)/<span class="fn">len</span>(vals) <span class="kw">for</span> vals <span class="kw">in</span> <span class="fn">zip</span>(*embeds)]
+norm = math.sqrt(<span class="fn">sum</span>(v*v <span class="kw">for</span> v <span class="kw">in</span> avg))
+user_emb = [v/norm <span class="kw">for</span> v <span class="kw">in</span> avg]</div>
+  </div>
+</section>
+
+<!-- AGGREGATION PIPELINE -->
+<section class="section" id="pipeline">
+  <div class="section-label">05 — AGGREGATION PIPELINE</div>
+  <h2 class="section-title">Aggregation <span class="hl2">Pipeline</span></h2>
+  <p class="section-desc">Collaborative Filtering và các tính năng thống kê được xây dựng hoàn toàn bằng MongoDB Aggregation Pipeline — không cần xử lý ở application layer.</p>
+
+  <!-- CF Pipeline -->
+  <div style="margin-bottom: 2rem;">
+    <div style="font-size: 13px; font-weight: 600; margin-bottom: 0.75rem; color: var(--accent2)">Collaborative Filtering Pipeline</div>
+    <div class="pipeline">
+      <div class="pipe-stage">
+        <span class="ps-op ps-op-blue">$match</span>
+        <div class="ps-title">Find co-users</div>
+        <div class="ps-desc">item_url $in user_items. Exclude current user_id</div>
+      </div>
+      <div class="pipe-stage">
+        <span class="ps-op ps-op-teal">$group</span>
+        <div class="ps-title">Count overlap</div>
+        <div class="ps-desc">Group by user_id. $sum: 1 → overlap score (user similarity)</div>
+      </div>
+      <div class="pipe-stage">
+        <span class="ps-op ps-op-amber">$sort</span>
+        <div class="ps-title">Top similar</div>
+        <div class="ps-desc">Sort by overlap desc. Limit 50 most similar users</div>
+      </div>
+      <div class="pipe-stage">
+        <span class="ps-op ps-op-pink">Score items</span>
+        <div class="ps-title">Item ranking</div>
+        <div class="ps-desc">item_score += overlap_weight × event_weight cho mỗi interaction</div>
+      </div>
+    </div>
+
+    <div class="code-block"><span class="cmt"># Bước 1: Tìm similar users qua Aggregation Pipeline</span>
+similar_users = db[<span class="str">"interactions"</span>].aggregate([
+  {<span class="str">"$match"</span>: {
+    <span class="str">"item_url"</span>: {<span class="str">"$in"</span>: <span class="fn">list</span>(user_item_urls)},
+    <span class="str">"user_id"</span>: {<span class="str">"$ne"</span>: user_id},  <span class="cmt"># Exclude self</span>
+  }},
+  {<span class="str">"$group"</span>: {
+    <span class="str">"_id"</span>: <span class="str">"$user_id"</span>,
+    <span class="str">"overlap"</span>: {<span class="str">"$sum"</span>: <span class="num">1</span>},  <span class="cmt"># Số item chung</span>
+  }},
+  {<span class="str">"$sort"</span>: {<span class="str">"overlap"</span>: <span class="num">-1</span>}},
+  {<span class="str">"$limit"</span>: <span class="num">50</span>},
+])
+
+<span class="cmt"># Bước 2: Score items từ similar users</span>
+<span class="cmt"># item_score += user_overlap × event_weight (purchase=5, chat=4, ...)</span>
+item_scores = defaultdict(<span class="fn">float</span>)
+<span class="kw">for</span> ia <span class="kw">in</span> candidate_interactions:
+    ow = user_overlap[ia[<span class="str">"user_id"</span>]]   <span class="cmt"># Similarity weight</span>
+    ew = event_w[ia[<span class="str">"event_type"</span>]]    <span class="cmt"># Event weight</span>
+    item_scores[ia[<span class="str">"item_url"</span>]] += ow * ew</div>
+  </div>
+
+  <!-- Trending Pipeline -->
+  <div style="margin-bottom: 2rem;">
+    <div style="font-size: 13px; font-weight: 600; margin-bottom: 0.75rem; color: var(--accent3)">Trending Items Pipeline — home_feed()</div>
+    <div class="code-block"><span class="cmt"># Trending: top items theo số interactions</span>
+trending_pipe = [
+  {<span class="str">"$group"</span>: {<span class="str">"_id"</span>: <span class="str">"$item_url"</span>, <span class="str">"count"</span>: {<span class="str">"$sum"</span>: <span class="num">1</span>}}},
+  {<span class="str">"$sort"</span>: {<span class="str">"count"</span>: <span class="num">-1</span>}},
+  {<span class="str">"$limit"</span>: <span class="num">10</span>},
+]
+trending_urls = [r[<span class="str">"_id"</span>] <span class="kw">for</span> r <span class="kw">in</span>
+  db[<span class="str">"interactions"</span>].aggregate(trending_pipe)]</div>
+  </div>
+
+  <!-- Dashboard Stats Pipelines -->
+  <div>
+    <div style="font-size: 13px; font-weight: 600; margin-bottom: 0.75rem; color: var(--accent5)">Dashboard Stats — 3 Aggregation Queries</div>
+    <div class="code-block"><span class="cmt"># 1. Top categories</span>
+db[<span class="str">"items"</span>].aggregate([
+  {<span class="str">"$group"</span>: {<span class="str">"_id"</span>: <span class="str">"$category"</span>, <span class="str">"count"</span>: {<span class="str">"$sum"</span>: <span class="num">1</span>}}},
+  {<span class="str">"$sort"</span>: {<span class="str">"count"</span>: <span class="num">-1</span>}}, {<span class="str">"$limit"</span>: <span class="num">5</span>},
+])
+
+<span class="cmt"># 2. Event type distribution</span>
+db[<span class="str">"interactions"</span>].aggregate([
+  {<span class="str">"$group"</span>: {<span class="str">"_id"</span>: <span class="str">"$event_type"</span>, <span class="str">"count"</span>: {<span class="str">"$sum"</span>: <span class="num">1</span>}}},
+  {<span class="str">"$sort"</span>: {<span class="str">"count"</span>: <span class="num">-1</span>}},
+])
+
+<span class="cmt"># 3. Source distribution</span>
+db[<span class="str">"items"</span>].aggregate([
+  {<span class="str">"$group"</span>: {<span class="str">"_id"</span>: <span class="str">"$source"</span>, <span class="str">"count"</span>: {<span class="str">"$sum"</span>: <span class="num">1</span>}}},
+  {<span class="str">"$sort"</span>: {<span class="str">"count"</span>: <span class="num">-1</span>}},
+])</div>
+  </div>
+</section>
+
+<!-- SCORING -->
+<section class="section" id="scoring">
+  <div class="section-label">06 — SCORING</div>
+  <h2 class="section-title">Multi-signal <span class="hl">Scoring</span> & Reranking</h2>
+  <p class="section-desc">Final score kết hợp 4 tín hiệu độc lập, cộng thêm Diversity Bonus để chống lặp danh mục. Deal Score 0–100 được hiển thị trực tiếp cho người dùng.</p>
+
+  <div class="grid-2" style="margin-bottom: 2rem;">
+    <div>
+      <div style="font-size: 13px; font-weight: 600; margin-bottom: 1rem;">Trọng số scoring</div>
+      <div class="score-bar-wrap">
+        <div class="score-bar-label"><span style="color:var(--accent)">Semantic Score</span><span>50%</span></div>
+        <div class="score-bar-track"><div class="score-bar-fill" style="width:50%;background:var(--accent)"></div></div>
+      </div>
+      <div class="score-bar-wrap">
+        <div class="score-bar-label"><span style="color:var(--accent2)">Collaborative Score</span><span>30%</span></div>
+        <div class="score-bar-track"><div class="score-bar-fill" style="width:30%;background:var(--accent2)"></div></div>
+      </div>
+      <div class="score-bar-wrap">
+        <div class="score-bar-label"><span style="color:var(--accent3)">Freshness Score</span><span>15%</span></div>
+        <div class="score-bar-track"><div class="score-bar-fill" style="width:15%;background:var(--accent3)"></div></div>
+      </div>
+      <div class="score-bar-wrap">
+        <div class="score-bar-label"><span style="color:var(--accent4)">Price Fit Score</span><span>10%</span></div>
+        <div class="score-bar-track"><div class="score-bar-fill" style="width:10%;background:var(--accent4)"></div></div>
+      </div>
+      <div style="margin-top: 1rem; padding: 10px 14px; background: rgba(164,127,255,0.08); border: 1px solid rgba(164,127,255,0.2); border-radius: 8px; font-size: 12px; color: var(--c-muted);">
+        <strong style="color:var(--accent5)">+ Diversity Bonus:</strong> +5% × (1 - cat_count/total_selected) — boost items thuộc danh mục chưa xuất hiện
+      </div>
+    </div>
+
+    <div>
+      <div style="font-size: 13px; font-weight: 600; margin-bottom: 1rem;">Công thức</div>
+      <div class="code-block"><span class="cmt"># rerank() scoring</span>
+score = (
+  <span class="num">0.50</span> * sem      <span class="cmt"># vectorSearchScore</span>
++ <span class="num">0.30</span> * col      <span class="cmt"># collaborativeScore</span>
++ <span class="num">0.15</span> * fresh    <span class="cmt"># max(0, 1 - days/365)</span>
++ <span class="num">0.10</span> * pfit     <span class="cmt"># max(0, 1 - |z|/3)</span>
+)
+
+<span class="cmt"># Deal Score 0–100 (hiển thị cho user)</span>
+deal = <span class="fn">min</span>(<span class="num">100</span>, <span class="fn">int</span>((
+  <span class="num">0.35</span>*sem + <span class="num">0.25</span>*col +
+  <span class="num">0.20</span>*fresh + <span class="num">0.20</span>*pfit
+) * <span class="num">100</span>))
+
+<span class="cmt"># Price Fit Score</span>
+<span class="cmt"># z = (price - avg_price) / std_price</span>
+pfit = <span class="fn">max</span>(<span class="num">0</span>, <span class="fn">min</span>(<span class="num">1</span>, <span class="num">1</span> - <span class="fn">abs</span>(z)/<span class="num">3.0</span>))
+
+<span class="cmt"># Freshness Score</span>
+<span class="cmt"># Giảm tuyến tính theo ngày, 0 sau 365 ngày</span>
+fresh = <span class="fn">max</span>(<span class="num">0</span>, <span class="fn">min</span>(<span class="num">1</span>, <span class="num">1</span> - days/<span class="num">365.0</span>))</div>
+    </div>
+  </div>
+
+  <div class="divider"></div>
+
+  <!-- Feedback loop -->
+  <div style="font-size: 13px; font-weight: 600; margin-bottom: 0.75rem;">Explicit Feedback Loop</div>
+  <div class="grid-2">
+    <div class="card" style="border-color: rgba(56,232,200,0.2);">
+      <div class="card-title" style="color:var(--accent2)">Like → Boost embedding</div>
+      <div class="card-desc">feedback_logs với action="like" được convert thành synthetic interaction với _feedback_weight=4 (tương đương event_type="chat"). Item embedding được weighted average vào user embedding.</div>
+    </div>
+    <div class="card" style="border-color: rgba(224,92,122,0.2);">
+      <div class="card-title" style="color:var(--accent4)">Skip/Dislike → Exclude</div>
+      <div class="card-desc">item_id bị skip hoặc dislike được lưu vào excluded_item_ids. Sau khi rerank, filter results để loại bỏ những items này — không bao giờ xuất hiện lại.</div>
+    </div>
+  </div>
+
+  <div class="divider"></div>
+
+  <!-- Tech Stack Summary -->
+  <div style="font-size: 13px; font-weight: 600; margin-bottom: 1rem;">Tech Stack tổng hợp</div>
+  <div class="grid-4">
+    <div class="card"><div class="card-title" style="font-size:12px;color:var(--accent2)">MongoDB Atlas</div><div class="card-desc" style="font-size:11px;">Vector Search, Text Index, Aggregation Pipeline, Atlas Cluster M0 (Free)</div></div>
+    <div class="card"><div class="card-title" style="font-size:12px;color:var(--accent)">FastAPI + Python</div><div class="card-desc" style="font-size:11px;">REST API, Pydantic validation, PyMongo 4.x, SentenceTransformers</div></div>
+    <div class="card"><div class="card-title" style="font-size:12px;color:var(--accent3)">Next.js 15</div><div class="card-desc" style="font-size:11px;">App Router, TypeScript, Tailwind CSS, recharts, react-tinder-card</div></div>
+    <div class="card"><div class="card-title" style="font-size:12px;color:var(--accent5)">Groq + LLaMA</div><div class="card-desc" style="font-size:11px;">LLaMA 3.3 70B Versatile, JSON mode, temperature=0.1, multi-turn</div></div>
+  </div>
+</section>
+
+</div><!-- .page -->
+
+<footer>
+  <div class="page">
+    <p>Reco4Student — MongoDB Mini Hackathon May 2026</p>
+    <p style="margin-top: 4px; color: var(--c-dim);">Tài liệu kỹ thuật được tạo theo source code thực tế của dự án</p>
+  </div>
+</footer>
+
+</body>
+</html>

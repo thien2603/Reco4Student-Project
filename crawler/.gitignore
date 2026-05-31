@@ -1,0 +1,12 @@
+# Generated data files
+data/
+html/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Environment
+.env

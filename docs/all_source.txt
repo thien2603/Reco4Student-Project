@@ -1,0 +1,2226 @@
+﻿# ── backend/main.py ──
+# -*- coding: utf-8 -*-
+import sys, io, json
+from datetime import datetime, timezone
+from enum import Enum
+from typing import Optional
+
+from bson import ObjectId
+from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel
+
+from recommender_service import RecommenderService
+import agent
+
+
+def convert_objectids(obj):
+    """Recursively convert ObjectId → str in dicts/lists."""
+    if isinstance(obj, ObjectId):
+        return str(obj)
+    if isinstance(obj, dict):
+        return {k: convert_objectids(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [convert_objectids(v) for v in obj]
+    if isinstance(obj, datetime):
+        return obj.isoformat()
+    return obj
+
+
+class SafeJSONResponse(JSONResponse):
+    def render(self, content):
+        return super().render(convert_objectids(content))
+
+
+app = FastAPI(title="SecondHand RecSys API", default_response_class=SafeJSONResponse)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:3000", "http://127.0.0.1:3000"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+svc = RecommenderService()
+
+def get_db():
+    return svc.db
+
+
+# ── Models ────────────────────────────────────────────────────────
+class ChatRequest(BaseModel):
+    query: str
+    user_id: Optional[str] = None
+    context: Optional[dict] = None
+
+
+class FeedbackAction(str, Enum):
+    like = "like"
+    skip = "skip"
+    dislike = "dislike"
+    cheaper = "cheaper"
+    closer = "closer"
+    similar = "similar"
+    more_diverse = "more_diverse"
+
+
+class FeedbackRequest(BaseModel):
+    user_id: str
+    item_id: str
+    action: FeedbackAction
+    item_url: Optional[str] = None
+
+
+# ── Endpoints ─────────────────────────────────────────────────────
+@app.get("/health")
+def health():
+    return {"status": "ok", "timestamp": datetime.now(timezone.utc).isoformat()}
+
+
+@app.get("/home-feed")
+def home_feed(user_id: Optional[str] = None):
+    try:
+        feed = svc.home_feed(user_id=user_id, limit=10)
+        return feed
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/recommend/{user_id}")
+def recommend(user_id: str, top_n: int = 10):
+    try:
+        results = svc.recommend(user_id, top_n=top_n)
+        if results is None:
+            raise HTTPException(status_code=404, detail="User not found")
+        return {"user_id": user_id, "recommendations": results}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/chat")
+def chat(body: ChatRequest):
+    try:
+        # Step 1: Agent parses intent
+        agent_result = agent.process_chat(body.query, body.user_id or "U00001")
+        ctx = agent_result.get("_agent_context", {})
+
+        if agent_result.get("intent") == "chit_chat":
+            return agent_result
+
+        # Use original query for vector search (preserve across refinements)
+        original_query = ctx.get("_original_query") or body.query
+        if not ctx.get("_original_query"):
+            ctx["_original_query"] = body.query
+        if not ctx.get("_original_budget") and ctx.get("budget"):
+            ctx["_original_budget"] = ctx["budget"]
+
+        # Step 2: Search items with structured params
+        results = svc.search_items(
+            query=original_query,
+            category=ctx.get("category"),
+            budget=ctx.get("budget"),
+            budget_min=ctx.get("_budget_min"),
+            persona=ctx.get("persona"),
+            location=ctx.get("location"),
+            brand=ctx.get("brand"),
+            prefer_battery=ctx.get("prefer_battery", False),
+            prefer_fresh=ctx.get("prefer_fresh", False),
+            user_id=body.user_id,
+        )
+
+        ctx["_prev_results"] = results
+        agent.sessions.setdefault(body.user_id or "U00001", {})["context"] = ctx
+
+        # Build rich message
+        ctx_info = []
+        if ctx.get("category"): ctx_info.append(f"📂 {ctx['category']}")
+        if ctx.get("budget"): ctx_info.append(f"💰 {ctx['budget']/1e6:.1f}tr".replace('.0tr','tr'))
+        if ctx.get("persona"): ctx_info.append(f"👤 {ctx['persona']}")
+        ctx_str = f" ({', '.join(ctx_info)})" if ctx_info else ""
+
+        if not results:
+            message = f"Xin lỗi, không tìm thấy sản phẩm phù hợp với '{body.query}'."
+        else:
+            message = agent_result.get("message", f"Có {len(results)} kết quả phù hợp{ctx_str}.")
+
+        return {
+            "query": body.query,
+            "message": message,
+            "parsed": agent_result["parsed"],
+            "context": {k: v for k, v in ctx.items() if k != "_prev_results"},
+            "results": results,
+        }
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/feedback")
+def feedback(body: FeedbackRequest):
+    try:
+        item = get_db()["items"].find_one({"item_id": body.item_id}, {"url": 1})
+        item_url = body.item_url or (item["url"] if item else None)
+
+        entry = {
+            "user_id": body.user_id,
+            "item_id": body.item_id,
+            "item_url": item_url,
+            "action": body.action.value,
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+        }
+        get_db()["feedback_logs"].insert_one(entry.copy())
+        entry.pop("_id", None)
+        return {"status": "logged", "feedback": entry}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/item/{item_id}")
+def get_item(item_id: str):
+    try:
+        item = svc.get_item(item_id)
+        if not item:
+            raise HTTPException(status_code=404, detail="Item not found")
+        return item
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/hybrid-search")
+def hybrid_search(query: str, category: Optional[str] = None, top_n: int = 20):
+    """Hybrid search: $vectorSearch + $text with RRF fusion.
+    Requires text index 'title_text_desc_text_idx' on items collection.
+    """
+    try:
+        results = svc.hybrid_search(query, category=category, top_n=top_n)
+        return {"query": query, "category": category, "total": len(results), "results": results}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/dashboard/stats")
+def dashboard_stats():
+    try:
+        stats = svc.dashboard_stats()
+        return stats
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run(app, host="0.0.0.0", port=8000)
+
+# ── backend/agent.py ──
+# -*- coding: utf-8 -*-
+import json, os
+from typing import Optional
+
+import groq
+
+from dotenv import load_dotenv
+load_dotenv()
+
+GROQ_API_KEY = os.getenv("GROQ_API_KEY")
+if not GROQ_API_KEY:
+    raise RuntimeError("GROQ_API_KEY not set in .env")
+MODEL = "llama-3.3-70b-versatile"
+
+client = groq.Groq(api_key=GROQ_API_KEY)
+
+SYSTEM_PROMPT = """Bạn là AI shopping copilot cho chợ đồ cũ Việt Nam.
+
+Nhiệm vụ của bạn là hiểu nhu cầu người dùng từ hội thoại và trả về JSON.
+
+Danh mục sản phẩm: laptop-cu, dien-thoai-cu, sach-giao-trinh, ban-ghe-hoc-tap, phu-kien, do-gia-dung
+Persona: student_cs (sinh viên CNTT), student (sinh viên), office (nhân viên văn phòng), freelancer
+
+Quy tắc:
+- Nếu người dùng nói về bản thân (vd "tôi là sinh viên CNTT"), set persona
+- Nếu người dùng nói về sản phẩm, set category + budget + location + brand nếu có
+- Nếu người dùng yêu cầu rẻ hơn, gần hơn, mới hơn, pin tốt hơn, set refinements tương ứng
+- Nếu là chào hỏi hoặc cảm ơn, intent = "chit_chat"
+- Nếu có action (tìm kiếm, yêu cầu), intent = "search"
+- Nếu refine yêu cầu cũ, intent = "refine" và copy các field cũ từ context
+
+Trả về JSON (không markdown, không giải thích). intent phải là một trong: "search", "refine", "chit_chat". Ví dụ:
+{
+  "intent": "search",
+  "category": null | tên danh mục,
+  "budget": null | số tiền (VND),
+  "persona": null | tên persona,
+  "location": null | tên quận/huyện,
+  "brand": null | tên hãng,
+  "refinements": {
+    "cheaper": bool,
+    "expensive": bool,
+    "closer": bool,
+    "newer": bool,
+    "better_battery": bool
+  },
+  "message": "câu trả lời tự nhiên bằng tiếng Việt, ngắn gọn"
+}"""
+
+# In-memory session store: {user_id: {"history": [...], "context": {...}}}
+# Note: In-memory only — acceptable for demo/hackathon.
+# For production, replace with Redis or a MongoDB `sessions` collection.
+sessions: dict = {}
+
+
+def get_session(user_id: str) -> dict:
+    if user_id not in sessions:
+        sessions[user_id] = {"history": [], "context": {}}
+    return sessions[user_id]
+
+
+def clear_session(user_id: str):
+    if user_id in sessions:
+        del sessions[user_id]
+
+
+def process_chat(query: str, user_id: str = "U00001") -> dict:
+    session = get_session(user_id)
+    # Cap history to prevent memory leak (last 10 exchanges = 20 messages)
+    session["history"] = session["history"][-20:]
+    history = session["history"]
+    ctx = session["context"]
+
+    messages = [
+        {"role": "system", "content": SYSTEM_PROMPT},
+    ]
+    for h in history[-6:]:  # last 3 exchanges
+        messages.append(h)
+    messages.append({"role": "user", "content": query})
+
+    try:
+        resp = client.chat.completions.create(
+            model=MODEL,
+            messages=messages,
+            temperature=0.1,
+            response_format={"type": "json_object"},
+        )
+        parsed = json.loads(resp.choices[0].message.content)
+    except Exception as e:
+        print(f"[agent] LLM call failed: {e}")
+        return {
+            "intent": "chit_chat",
+            "query": query,
+            "message": "Xin lỗi, AI đang tạm thời bận. Bạn vui lòng thử lại sau ít phút!",
+            "parsed": {"category": None, "budget": None, "persona": None},
+            "context": ctx,
+            "_agent_context": ctx,
+            "results": [],
+        }
+
+    intent = parsed.get("intent") or "search"
+
+    if intent == "chit_chat":
+        history.append({"role": "user", "content": query})
+        history.append({"role": "assistant", "content": parsed.get("message", "")})
+        return {
+            "intent": "chit_chat",
+            "query": query,
+            "message": parsed.get("message", "Cảm ơn bạn!"),
+            "parsed": {"category": None, "budget": None, "persona": parsed.get("persona")},
+            "context": ctx,
+            "_agent_context": ctx,
+            "results": ctx.get("_prev_results", []),
+        }
+
+    # Validate and merge parsed fields with existing context
+    VALID_CATEGORIES = {"laptop-cu", "dien-thoai-cu", "sach-giao-trinh", "ban-ghe-hoc-tap", "phu-kien", "do-gia-dung"}
+    VALID_PERSONAS = {"student_cs", "student", "office", "freelancer"}
+    VALID_BRANDS = {"acer", "lenovo", "thinkpad", "dell", "hp", "macbook", "asus", "msi", "apple", "lg", "sony"}
+
+    if parsed.get("category") and parsed["category"] in VALID_CATEGORIES:
+        ctx["category"] = parsed["category"]
+    if parsed.get("budget") and isinstance(parsed["budget"], (int, float)) and parsed["budget"] > 0 and parsed["budget"] < 1e12:
+        ctx["budget"] = parsed["budget"]
+    if parsed.get("persona") and parsed["persona"] in VALID_PERSONAS:
+        ctx["persona"] = parsed["persona"]
+    if parsed.get("location") and isinstance(parsed["location"], str) and len(parsed["location"]) <= 100:
+        ctx["location"] = parsed["location"]
+    if parsed.get("brand") and isinstance(parsed["brand"], str) and parsed["brand"].lower() in VALID_BRANDS:
+        ctx["brand"] = parsed["brand"].lower()
+
+    ref = parsed.get("refinements", {})
+    if ref.get("cheaper") and ctx.get("budget"):
+        ctx["budget"] = ctx["budget"] * 0.7
+    if ref.get("expensive"):
+        if ctx.get("budget"):
+            # Raise both floor and ceiling
+            old_budget = ctx.get("_original_budget") or ctx["budget"]
+            ctx["_budget_min"] = old_budget * 0.8
+            ctx["budget"] = old_budget * 1.3
+        else:
+            ctx["budget"] = 10000000
+    if ref.get("closer"):
+        ctx["location"] = ctx.get("location") or "nearby"
+    if ref.get("better_battery"):
+        ctx["prefer_battery"] = True
+    if ref.get("newer"):
+        ctx["prefer_fresh"] = True
+
+    history.append({"role": "user", "content": query})
+    history.append({"role": "assistant", "content": parsed.get("message", "")})
+
+    return {
+        "intent": intent,
+        "query": query,
+        "message": parsed.get("message", f"Đang tìm theo nhu cầu của bạn..."),
+        "parsed": {
+            "category": ctx.get("category"),
+            "budget": ctx.get("budget"),
+            "persona": ctx.get("persona"),
+        },
+        "context": dict(ctx),
+        "_agent_context": ctx,  # for recommender to use
+    }
+
+# ── backend/recommender_service.py ──
+# -*- coding: utf-8 -*-
+import sys, io, json, math, random, re, unicodedata, hashlib
+from datetime import datetime, timezone
+from collections import defaultdict
+from typing import Optional
+
+
+def normalize_vn(text):
+    """Strip Vietnamese diacritics for keyword matching."""
+    text = unicodedata.normalize('NFD', text.lower())
+    chars = [c for c in text if unicodedata.category(c) != 'Mn']
+    out = []
+    for c in chars:
+        if c == 'đ':
+            out.append('d')
+        else:
+            out.append(c)
+    return ''.join(out)
+
+sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8')
+
+from pymongo import MongoClient
+from sentence_transformers import SentenceTransformer
+from config import MONGO_URI, DB_NAME
+
+CATEGORY_DESCRIPTIONS = {
+    "laptop-cu": "laptop cũ, máy tính xách tay đã qua sử dụng",
+    "dien-thoai-cu": "điện thoại cũ, smartphone đã qua sử dụng",
+    "sach-giao-trinh": "sách giáo trình, sách học tập",
+    "ban-ghe-hoc-tap": "bàn ghế học tập, bàn làm việc",
+    "phu-kien": "phụ kiện điện tử, phụ kiện máy tính",
+    "do-gia-dung": "đồ gia dụng, đồ dùng gia đình",
+}
+
+EVENT_WEIGHTS = {"view": 1, "click": 2, "save": 3, "chat": 4, "purchase": 5}
+
+# Scoring weights — extracted as constants for easy tuning
+W_SEM_DEFAULT = 0.50
+W_FRESH_DEFAULT = 0.20
+W_PFIT_DEFAULT = 0.15
+W_COL_DEFAULT = 0.30
+W_FRESH_RERANK = 0.15
+W_PFIT_RERANK = 0.10
+# Deal-score composition (0–100)
+DS_SEM = 0.35
+DS_COL = 0.25
+DS_FRESH = 0.20
+DS_PFIT = 0.20
+
+
+class RecommenderService:
+    def __init__(self):
+        self._model = None
+        self._client = None
+        self._db = None
+        self._index_checked = False
+
+    def _ensure_vector_index(self):
+        """Check if vector search index exists. Warn if missing."""
+        if self._index_checked:
+            return
+        try:
+            # Check Atlas Search indexes (includes vector search index)
+            has_vector = False
+            for idx in self.db["items"].list_search_indexes():
+                if idx.get("name") == "items_embedding_index":
+                    has_vector = True
+                    break
+            if not has_vector:
+                print("WARNING: Atlas Search index 'items_embedding_index' not found. "
+                      "Create it from Atlas UI: items.embedding (cosine, dims=384).")
+        except AttributeError:
+            # PyMongo < 4.5 doesn't support list_search_indexes; skip check
+            pass
+        except Exception as e:
+            print(f"WARNING: Cannot verify Atlas Search indexes: {e}")
+
+        try:
+            # Check regular MongoDB indexes (text, compound, etc.)
+            indexes = self.db["items"].index_information()
+            has_text = any(
+                "text" in str(idx.get("key", {})) for idx in indexes.values()
+            )
+            if not has_text:
+                print("NOTE: No text index found on items. "
+                      "hybrid_search() will fall back to $regex matching. "
+                      "Run: python create_indexes.py")
+        except Exception as e:
+            print(f"WARNING: Cannot verify regular indexes: {e}")
+
+        self._index_checked = True
+
+    @property
+    def model(self):
+        if self._model is None:
+            self._model = SentenceTransformer("all-MiniLM-L6-v2")
+        return self._model
+
+    @property
+    def db(self):
+        if self._client is None:
+            self._client = MongoClient(MONGO_URI, serverSelectionTimeoutMS=5000)
+            self._db = self._client[DB_NAME]
+            self._ensure_vector_index()
+        return self._db
+
+    def get_user(self, user_id):
+        u = self.db["users"].find_one({"user_id": user_id}, {"_id": 0})
+        return u
+
+    def build_user_embedding(self, user, interactions, url_to_item):
+        embeds = []
+        cats = user.get("preferred_categories", [])
+        if cats:
+            texts = [CATEGORY_DESCRIPTIONS.get(c, c) for c in cats]
+            cat_emb = self.model.encode(texts, normalize_embeddings=True)
+            embeds.extend(cat_emb.tolist())
+
+        uid = user["user_id"]
+        for iao in interactions:
+            if iao["user_id"] != uid:
+                continue
+            item = url_to_item.get(iao["item_url"])
+            if item and item.get("embedding"):
+                w = EVENT_WEIGHTS.get(iao["event_type"], 1)
+                embeds.extend([item["embedding"]] * w)
+
+        if not embeds:
+            return None
+
+        avg = [sum(vals) / len(vals) for vals in zip(*embeds)]
+        norm = math.sqrt(sum(v * v for v in avg))
+        if norm == 0:
+            return None
+        return [v / norm for v in avg]
+
+    def semantic_search(self, user_emb, top_k=50):
+        pipeline = [
+            {
+                "$vectorSearch": {
+                    "index": "items_embedding_index",
+                    "path": "embedding",
+                    "queryVector": user_emb,
+                    "numCandidates": top_k * 2,
+                    "limit": top_k,
+                }
+            },
+            {"$addFields": {"semanticScore": {"$meta": "vectorSearchScore"}}},
+            {"$project": {"_id": 0, "item_id": 1, "title": 1, "price": 1, "url": 1,
+                          "location": 1, "date_posted": 1, "category": 1,
+                          "source": 1, "images": 1, "condition": 1, "semanticScore": 1}},
+        ]
+        return list(self.db["items"].aggregate(pipeline))
+
+    def collaborative_filter(self, user_id, user_item_urls, url_to_item, top_k=50):
+        """Find items liked by similar users (users who interacted with same items)."""
+        if not user_item_urls:
+            return []
+
+        # Find similar users
+        similar = list(self.db["interactions"].aggregate([
+            {"$match": {"item_url": {"$in": list(user_item_urls)}, "user_id": {"$ne": user_id}}},
+            {"$group": {"_id": "$user_id", "overlap": {"$sum": 1}}},
+            {"$sort": {"overlap": -1}},
+            {"$limit": 50},
+        ]))
+        similar_ids = [s["_id"] for s in similar]
+        user_overlap = {s["_id"]: s["overlap"] for s in similar}
+        if not similar_ids:
+            return []
+
+        # Get items interacted by similar users (excluding user's own)
+        candidate_interactions = list(self.db["interactions"].find(
+            {"user_id": {"$in": similar_ids}, "item_url": {"$nin": list(user_item_urls)}}
+        ))
+
+        # Score items: sum of (overlap_weight * event_weight)
+        event_w = {"purchase": 5, "chat": 4, "save": 3, "click": 2}
+        item_scores = defaultdict(float)
+        for ia in candidate_interactions:
+            ow = user_overlap.get(ia["user_id"], 1)
+            ew = event_w.get(ia["event_type"], 1)
+            item_scores[ia["item_url"]] += ow * ew
+
+        # Sort and take top_k
+        ranked = sorted(item_scores.items(), key=lambda x: -x[1])[:top_k]
+
+        out = []
+        max_score = ranked[0][1] if ranked else 1
+        for url, score in ranked:
+            item = url_to_item.get(url)
+            if item:
+                out.append({
+                    "item_id": item["item_id"],
+                    "title": item.get("title", ""),
+                    "price": item.get("price", ""),
+                    "url": item.get("url", ""),
+                    "location": item.get("location", ""),
+                    "date_posted": item.get("date_posted", ""),
+                    "category": item.get("category", ""),
+                    "source": item.get("source", ""),
+                    "images": item.get("images", []),
+                    "condition": item.get("condition", ""),
+                    "collaborativeScore": min(score / max_score, 1.0),
+                })
+        return out
+
+    def parse_price(self, val):
+        if val is None:
+            return None
+        if isinstance(val, (int, float)):
+            return float(val)
+        s = str(val).replace(" ", "").replace(",", "").replace(".", "")
+        nums = re.findall(r'\d+', s)
+        return float(nums[0]) if nums else None
+
+    def freshness_score(self, date_str):
+        if not date_str:
+            return 0.5
+        for fmt in ("%Y-%m-%d", "%d/%m/%Y", "%Y-%m-%dT%H:%M:%S.%f"):
+            try:
+                dt = datetime.strptime(date_str, fmt).replace(tzinfo=timezone.utc)
+                break
+            except ValueError:
+                continue
+        else:
+            return 0.5
+        now = datetime.now(timezone.utc)
+        days = (now - dt).days
+        return max(0, min(1, 1 - days / 365.0))
+
+    def price_fit_score(self, price_val, avg, std):
+        if price_val is None or avg is None or std is None or std < 1:
+            return 0.5
+        z = abs(price_val - avg) / std
+        return max(0, min(1, 1 - z / 3.0))
+
+    def rerank(self, semantic_items, collab_items, user_interactions, top_n=10):
+        seen = set()
+        candidates = []
+
+        for item in semantic_items:
+            iid = item["item_id"]
+            if iid in seen:
+                continue
+            seen.add(iid)
+            candidates.append({**item, "semanticScore": item.get("semanticScore", 0), "collaborativeScore": 0})
+
+        for item in collab_items:
+            iid = item["item_id"]
+            if iid in seen:
+                for c in candidates:
+                    if c["item_id"] == iid:
+                        c["collaborativeScore"] = item.get("collaborativeScore", 0)
+                        break
+                continue
+            seen.add(iid)
+            candidates.append({**item, "semanticScore": 0, "collaborativeScore": item.get("collaborativeScore", 0)})
+
+        if not candidates:
+            return []
+
+        price_vals = []
+        for iao in user_interactions:
+            p = iao.get("price")
+            pn = self.parse_price(p) if isinstance(p, str) else (float(p) if isinstance(p, (int, float)) else None)
+            if pn and pn > 0:
+                price_vals.append(pn)
+        avg_p = sum(price_vals) / len(price_vals) if price_vals else None
+        std_p = (sum((v - avg_p) ** 2 for v in price_vals) / len(price_vals)) ** 0.5 if len(price_vals) > 1 else None
+
+        for item in candidates:
+            sem = item.get("semanticScore", 0)
+            col = item.get("collaborativeScore", 0)
+            fresh = self.freshness_score(item.get("date_posted"))
+            price_val = self.parse_price(item.get("price"))
+            pfit = self.price_fit_score(price_val, avg_p, std_p)
+            score = W_SEM_DEFAULT * sem + W_COL_DEFAULT * col + W_FRESH_RERANK * fresh + W_PFIT_RERANK * pfit
+            item["freshnessScore"] = round(fresh, 4)
+            item["priceFitScore"] = round(pfit, 4)
+            item["final_score"] = round(score, 4)
+
+        candidates.sort(key=lambda x: x["final_score"], reverse=True)
+
+        selected = []
+        cat_count = defaultdict(int)
+        remaining = list(candidates)
+
+        while remaining and len(selected) < top_n:
+            best = None
+            for i, item in enumerate(remaining):
+                cat = item.get("category", "other")
+                div_bonus = 0.05 * (1 - cat_count.get(cat, 0) / max(len(selected), 1))
+                adj = item["final_score"] + div_bonus
+                if best is None or adj > best["score"]:
+                    best = {"item": item, "idx": i, "score": adj, "bonus": div_bonus}
+            if best:
+                best["item"]["diversityBonus"] = round(best["bonus"], 4)
+                selected.append(best["item"])
+                cat_count[best["item"].get("category", "other")] += 1
+                remaining.pop(best["idx"])
+
+        results = []
+        for item in selected:
+            reasons = []
+            if item.get("semanticScore", 0) > 0.5:
+                reasons.append("Phù hợp với sở thích của bạn")
+            if item.get("collaborativeScore", 0) > 0.3:
+                reasons.append("Người dùng tương tự cũng quan tâm")
+            if item.get("freshnessScore", 0) > 0.8:
+                reasons.append("Tin mới đăng")
+            if item.get("priceFitScore", 0) > 0.7:
+                reasons.append("Giá phù hợp với bạn")
+            if item.get("diversityBonus", 0) > 0.02:
+                reasons.append("Đa dạng danh mục")
+            if not reasons:
+                reasons.append("Gợi ý cho bạn")
+
+            # Deal Score 0-100
+            deal_score = min(100, int((item.get("semanticScore", 0) * DS_SEM +
+                                       item.get("collaborativeScore", 0) * DS_COL +
+                                       item.get("freshnessScore", 0) * DS_FRESH +
+                                       item.get("priceFitScore", 0) * DS_PFIT) * 100))
+
+            # Sustainability badge (deterministic based on item_id)
+            seed = int(hashlib.md5(str(item["item_id"]).encode()).hexdigest(), 16) % 1000
+            sustainability = {
+                "co2_saved_kg": round(10 + (seed / 1000) * 140, 1),
+                "message": "Mua lại món này giúp giảm rác thải điện tử và tiết kiệm tài nguyên",
+            }
+
+            results.append({
+                "rank": len(results) + 1,
+                "item_id": item["item_id"],
+                "title": item.get("title", ""),
+                "price": item.get("price", ""),
+                "url": item.get("url", ""),
+                "images": item.get("images", []),
+                "location": item.get("location", ""),
+                "category": item.get("category", ""),
+                "source": item.get("source", ""),
+                "condition": item.get("condition", ""),
+                "semanticScore": item.get("semanticScore", 0),
+                "collaborativeScore": item.get("collaborativeScore", 0),
+                "freshnessScore": item.get("freshnessScore", 0),
+                "priceFitScore": item.get("priceFitScore", 0),
+                "final_score": item["final_score"],
+                "deal_score": deal_score,
+                "sustainability": sustainability,
+                "reasons": reasons,
+            })
+        return results
+
+    def recommend(self, user_id, top_n=10):
+        """Hybrid recommendation: semantic + collaborative filtering + rerank."""
+        user = self.get_user(user_id)
+        if not user:
+            return None
+
+        uid = user["user_id"]
+        interactions = list(self.db["interactions"].find({"user_id": uid}))
+        items = list(self.db["items"].find(
+            {"embedding": {"$exists": True, "$ne": []}},
+            {"_id": 0}
+        ).limit(500))
+
+        url_to_item = {}
+        for it in items:
+            if it.get("url") and it.get("embedding"):
+                url_to_item[it["url"]] = it
+
+        user_emb = self.build_user_embedding(user, interactions, url_to_item)
+        if user_emb is None:
+            cats = user.get("preferred_categories", [])
+            if cats:
+                texts = [CATEGORY_DESCRIPTIONS.get(c, c) for c in cats]
+                cat_emb = self.model.encode(texts, normalize_embeddings=True)
+                user_emb = cat_emb.mean(axis=0).tolist()
+
+        if not user_emb:
+            return []
+
+        semantic_items = self.semantic_search(user_emb, top_k=50)
+        user_item_urls = {iao["item_url"] for iao in interactions if iao["user_id"] == uid}
+        collab_items = self.collaborative_filter(uid, user_item_urls, url_to_item, top_k=50)
+        user_interactions_list = [iao for iao in interactions if iao["user_id"] == uid]
+        results = self.rerank(semantic_items, collab_items, user_interactions_list, top_n=top_n)
+        results.sort(key=lambda x: x["rank"])
+
+        self.db["recommendation_logs"].insert_one({
+            "user_id": uid,
+            "generated_at": datetime.now(timezone.utc).isoformat(),
+            "top_n": len(results),
+            "recommendations": [{"item_id": r["item_id"], "rank": r["rank"],
+                                 "final_score": r["final_score"], "reasons": r["reasons"]} for r in results],
+            "pipeline_summary": {
+                "semantic_candidates": len(semantic_items),
+                "collaborative_candidates": len(collab_items),
+                "final_reranked": len(results),
+            }
+        })
+
+        return results
+
+    def home_feed(self, user_id=None, limit=10):
+        """Build homepage sections: recently added, trending, nearby, recommended."""
+        items_coll = self.db["items"]
+
+        # Recently Added
+        recently = list(items_coll.find({}, {"_id": 0, "embedding": 0}).sort(
+            [("crawled_at", -1)]).limit(limit))
+
+        # Trending: aggregate from interactions
+        trending_pipe = [
+            {"$group": {"_id": "$item_url", "count": {"$sum": 1}}},
+            {"$sort": {"count": -1}},
+            {"$limit": limit},
+        ]
+        trending_urls = [r["_id"] for r in self.db["interactions"].aggregate(trending_pipe)]
+        trending_items = []
+        for url in trending_urls:
+            item = items_coll.find_one({"url": url}, {"_id": 0, "embedding": 0})
+            if item:
+                trending_items.append(item)
+
+        # Nearby: group by location
+        all_items = list(items_coll.find({}, {"_id": 0, "embedding": 0}).limit(200))
+        locations = defaultdict(list)
+        for it in all_items:
+            loc = it.get("location", "Không xác định")
+            locations[loc].append(it)
+        nearby = []
+        for loc, its in locations.items():
+            for it in its[:3]:
+                nearby.append(it)
+            if len(nearby) >= limit:
+                break
+
+        # Recommended
+        recs = []
+        if user_id:
+            recs = self.recommend(user_id, top_n=limit)
+
+        return {
+            "recently_added": recently[:limit],
+            "trending": trending_items[:limit],
+            "nearby": nearby[:limit],
+            "recommended": recs[:limit] if recs else [],
+        }
+
+    def search_items(self, *, query=None, category=None, budget=None, budget_min=None, persona=None,
+                     location=None, brand=None, prefer_battery=False, prefer_fresh=False,
+                     user_id=None, top_n=10) -> list:
+        """Search and score items based on structured params."""
+        search_text = query or " ".join(filter(None, [category or "", brand or "", str(budget or "")])) or "đồ cũ"
+        query_emb = self.model.encode(search_text, normalize_embeddings=True).tolist()
+
+        # Pre-filter inside $vectorSearch when category is known (more efficient)
+        # Falls back to client-side filtering if Atlas index doesn't support pre-filter
+        vs_stage = {
+            "$vectorSearch": {
+                "index": "items_embedding_index", "path": "embedding",
+                "queryVector": query_emb, "numCandidates": 200, "limit": 100,
+            }
+        }
+        if category:
+            vs_stage["$vectorSearch"]["filter"] = {"category": {"$eq": category}}
+
+        try:
+            all_items = list(self.db["items"].aggregate([
+                vs_stage,
+                {"$addFields": {"semanticScore": {"$meta": "vectorSearchScore"}}},
+                {"$project": {"_id": 0, "embedding": 0}},
+            ]))
+        except Exception:
+            # Fallback: remove pre-filter and do client-side filtering
+            vs_stage["$vectorSearch"].pop("filter", None)
+            all_items = list(self.db["items"].aggregate([
+                vs_stage,
+                {"$addFields": {"semanticScore": {"$meta": "vectorSearchScore"}}},
+                {"$project": {"_id": 0, "embedding": 0}},
+            ]))
+            all_items = [it for it in all_items if it.get("category") == category]
+
+        # Filter (category already pre-filtered in $vectorSearch when index supports it)
+        if location and location != "nearby":
+            loc_lower = location.lower()
+            all_items = [it for it in all_items if loc_lower in (it.get("location") or "").lower()]
+        if prefer_battery:
+            battery_items = [it for it in all_items if "pin" in (it.get("title") or "").lower()]
+            if battery_items:
+                all_items = battery_items
+        if budget or budget_min:
+            all_items = [it for it in all_items if self.parse_price(it.get("price")) and (
+                (not budget or self.parse_price(it.get("price")) <= budget * 1.2) and
+                (not budget_min or self.parse_price(it.get("price")) >= budget_min * 0.8)
+            )]
+
+        # Score
+        persona_prefs = {
+            "student_cs": {"boost_cats": ["laptop-cu", "phu-kien"], "reason": "Phổ biến với sinh viên CNTT"},
+            "student": {"boost_cats": ["laptop-cu", "ban-ghe-hoc-tap", "sach-giao-trinh"], "reason": "Phù hợp cho sinh viên"},
+            "office": {"boost_cats": ["laptop-cu", "do-gia-dung"], "reason": "Phù hợp cho nhân viên văn phòng"},
+            "freelancer": {"boost_cats": ["laptop-cu", "phu-kien"], "reason": "Phù hợp cho freelancer"},
+        }
+
+        price_vals = [self.parse_price(it.get("price")) for it in all_items if self.parse_price(it.get("price"))]
+        avg_p = sum(price_vals) / len(price_vals) if price_vals else None
+        std_p = (sum((v - avg_p) ** 2 for v in price_vals)) ** 0.5 if len(price_vals) > 1 else None
+
+        w_sem, w_fresh, w_pfit = W_SEM_DEFAULT, W_FRESH_DEFAULT, W_PFIT_DEFAULT
+        if prefer_fresh:
+            w_fresh += 0.20
+            w_sem = max(0.30, w_sem - 0.10)
+
+        scored = []
+        for it in all_items:
+            sem = it.get("semanticScore", 0)
+            fresh = self.freshness_score(it.get("date_posted"))
+            price_val = self.parse_price(it.get("price"))
+            pfit = self.price_fit_score(price_val, avg_p, std_p)
+            title_lower = (it.get("title") or "").lower()
+
+            brand_mul = 1.0
+            if brand and brand.lower() in title_lower:
+                brand_mul = 2.0
+            elif brand:
+                brand_mul = 0.3
+
+            persona_boost = 0
+            persona_reason = None
+            if persona and persona in persona_prefs:
+                prefs = persona_prefs[persona]
+                if it.get("category") in prefs["boost_cats"]:
+                    persona_boost = 0.15
+                    persona_reason = prefs["reason"]
+
+            score = (w_sem * sem + w_fresh * fresh + w_pfit * pfit) * brand_mul + persona_boost
+
+            reasons = []
+            if persona_reason: reasons.append(persona_reason)
+            if sem > 0.5: reasons.append("Phù hợp với nhu cầu của bạn")
+            if sem > 0.4 and brand: reasons.append("Đúng hãng bạn cần")
+            if fresh > 0.8: reasons.append("Tin mới đăng")
+            if pfit > 0.7: reasons.append("Giá phù hợp với bạn")
+            if not reasons: reasons.append("Gợi ý cho bạn")
+
+            scored.append({
+                "item_id": it["item_id"], "title": it.get("title", ""), "price": it.get("price", ""),
+                "url": it.get("url", ""), "images": it.get("images", []), "location": it.get("location", ""),
+                "category": it.get("category", ""), "source": it.get("source", ""), "condition": it.get("condition", ""),
+                "semanticScore": sem, "final_score": round(score, 4),
+                "deal_score": min(100, int(score * 100)), "reasons": reasons,
+            })
+
+        scored.sort(key=lambda x: x["final_score"], reverse=True)
+        return scored[:top_n]
+
+    def get_item(self, item_id: str):
+        """Fetch single item by ID (embedding excluded)."""
+        item = self.db["items"].find_one({"item_id": item_id}, {"_id": 0, "embedding": 0})
+        return item
+
+    def hybrid_search(self, query: str, category=None, top_n=20) -> list:
+        """Hybrid search combining vector ($vectorSearch) and full-text ($text).
+
+        Uses Reciprocal Rank Fusion (RRF) to merge results from both methods.
+        Falls back to $regex matching if text index is missing.
+        """
+        # 1. Vector search
+        query_emb = self.model.encode(query, normalize_embeddings=True).tolist()
+        vs_stage = {
+            "$vectorSearch": {
+                "index": "items_embedding_index", "path": "embedding",
+                "queryVector": query_emb, "numCandidates": 200, "limit": 100,
+            }
+        }
+        if category:
+            vs_stage["$vectorSearch"]["filter"] = {"category": {"$eq": category}}
+        try:
+            vector_results = list(self.db["items"].aggregate([
+                vs_stage,
+                {"$addFields": {"vs_score": {"$meta": "vectorSearchScore"}}},
+                {"$project": {"_id": 0, "embedding": 0}},
+            ]))
+        except Exception:
+            vs_stage["$vectorSearch"].pop("filter", None)
+            vec = list(self.db["items"].aggregate([
+                vs_stage,
+                {"$addFields": {"vs_score": {"$meta": "vectorSearchScore"}}},
+                {"$project": {"_id": 0, "embedding": 0}},
+            ]))
+            vector_results = [it for it in vec if it.get("category") == category] if category else vec
+
+        # 2. Full-text search
+        try:
+            text_results = list(self.db["items"].aggregate([
+                {"$match": {"$text": {"$search": query}}},
+                {"$addFields": {"ts_score": {"$meta": "textScore"}}},
+                {"$project": {"_id": 0, "embedding": 0}},
+                {"$limit": 100},
+            ]))
+            has_text_index = True
+        except Exception:
+            # Fallback: $regex matching if text index is missing
+            has_text_index = False
+            tokens = query.lower().split()
+            token_re = "|".join(re.escape(t) for t in tokens if len(t) > 1)
+            text_results = list(self.db["items"].aggregate([
+                {"$match": {"$or": [
+                    {"title": {"$regex": token_re, "$options": "i"}},
+                    {"description": {"$regex": token_re, "$options": "i"}},
+                ]}} if token_re else {"$match": {}},
+                {"$addFields": {"ts_score": 0.5}},
+                {"$project": {"_id": 0, "embedding": 0}},
+                {"$limit": 100},
+            ]))
+
+        # 3. RRF merge
+        rrf_k = 60
+        combined = {}
+
+        for rank, item in enumerate(vector_results):
+            iid = item["item_id"]
+            rrf = 1.0 / (rrf_k + rank + 1)
+            combined[iid] = {
+                "item": item, "rrf_score": rrf,
+                "vs_score": item.get("vs_score", 0), "ts_score": 0,
+            }
+
+        for rank, item in enumerate(text_results):
+            iid = item["item_id"]
+            rrf = 1.0 / (rrf_k + rank + 1)
+            ts = item.get("ts_score", 0)
+            if iid in combined:
+                combined[iid]["rrf_score"] += rrf
+                combined[iid]["ts_score"] = ts
+            else:
+                combined[iid] = {
+                    "item": item, "rrf_score": rrf,
+                    "vs_score": 0, "ts_score": ts,
+                }
+        sorted_items = sorted(combined.values(), key=lambda x: -x["rrf_score"])
+
+        results = []
+        for entry in sorted_items[:top_n]:
+            it = entry["item"]
+            results.append({
+                "item_id": it["item_id"],
+                "title": it.get("title", ""),
+                "price": it.get("price", ""),
+                "url": it.get("url", ""),
+                "images": it.get("images", []),
+                "location": it.get("location", ""),
+                "category": it.get("category", ""),
+                "source": it.get("source", ""),
+                "condition": it.get("condition", ""),
+                "vs_score": round(entry["vs_score"], 4),
+                "ts_score": round(entry["ts_score"], 4),
+                "rrf_score": round(entry["rrf_score"], 4),
+                "hybrid_score": round(0.6 * entry["vs_score"] + 0.4 * entry["ts_score"], 4),
+            })
+        return results
+
+    def dashboard_stats(self):
+        """Aggregate counts and distributions for the admin dashboard."""
+        stats = {
+            "total_items": self.db["items"].count_documents({}),
+            "total_users": self.db["users"].count_documents({}),
+            "total_interactions": self.db["interactions"].count_documents({}),
+            "total_recommendations": self.db["recommendation_logs"].count_documents({}),
+            "total_feedback": self.db["feedback_logs"].count_documents({}) if "feedback_logs" in self.db.list_collection_names() else 0,
+        }
+
+        # Top categories
+        cat_pipe = [
+            {"$group": {"_id": "$category", "count": {"$sum": 1}}},
+            {"$sort": {"count": -1}},
+            {"$limit": 5},
+        ]
+        stats["top_categories"] = list(self.db["items"].aggregate(cat_pipe))
+
+        # Event distribution
+        event_pipe = [
+            {"$group": {"_id": "$event_type", "count": {"$sum": 1}}},
+            {"$sort": {"count": -1}},
+        ]
+        stats["event_distribution"] = list(self.db["interactions"].aggregate(event_pipe))
+
+        # Source distribution
+        source_pipe = [
+            {"$group": {"_id": "$source", "count": {"$sum": 1}}},
+            {"$sort": {"count": -1}},
+        ]
+        stats["source_distribution"] = list(self.db["items"].aggregate(source_pipe))
+
+        return stats
+
+# ── backend/config.py ──
+import os
+from dotenv import load_dotenv
+
+load_dotenv()
+
+MONGO_URI = os.getenv("MONGO_URI")
+if not MONGO_URI:
+    raise RuntimeError("MONGO_URI not set in .env")
+DB_NAME = os.getenv("DB_NAME", "secondhand_recsys")
+
+# ── backend/create_indexes.py ──
+# -*- coding: utf-8 -*-
+"""
+Run once to create MongoDB indexes for performance.
+Usage:  python create_indexes.py
+"""
+from pymongo import MongoClient
+from config import MONGO_URI, DB_NAME
+
+client = MongoClient(MONGO_URI)
+db = client[DB_NAME]
+
+collections = {
+    "interactions": [
+        ("user_id_idx", {"user_id": 1}),
+        ("item_url_idx", {"item_url": 1}),
+        ("user_event_idx", {"user_id": 1, "event_type": 1}),
+    ],
+    "items": [
+        ("category_idx", {"category": 1}),
+        ("crawled_at_idx", {"crawled_at": -1}),
+        ("url_idx", [("url", 1)], {"unique": True}),
+        ("embedding_idx", {"embedding": 1}, {"sparse": True}),
+        ("title_text_desc_text_idx", {"title": "text", "description": "text"}),
+        ("cat_price_idx", {"category": 1, "price": 1}),
+        ("cat_location_idx", {"category": 1, "location": 1}),
+    ],
+    "recommendation_logs": [
+        ("user_rec_idx", {"user_id": 1}),
+    ],
+    "feedback_logs": [
+        ("user_fb_idx", {"user_id": 1}),
+    ],
+}
+
+for coll_name, indexes in collections.items():
+    coll = db[coll_name]
+    for spec in indexes:
+        name = spec[0]
+        keys = spec[1]
+        kwargs = spec[2] if len(spec) > 2 else {}
+        try:
+            coll.create_index(keys, name=name, **kwargs)
+            print(f"  OK  {coll_name}.{name}")
+        except Exception as e:
+            print(f"FAIL  {coll_name}.{name}: {e}")
+
+print("Done. Remember to also create the Atlas Search index 'items_embedding_index' "
+      "on items.embedding (cosine) via the Atlas UI if not already present.")
+client.close()
+
+# ── backend/.env.example ──
+MONGO_URI=mongodb+srv://<username>:<password>@<cluster>.mongodb.net/?appName=Cluster0
+DB_NAME=secondhand_recsys
+GROQ_API_KEY=gsk_<your_groq_api_key>
+
+# ── backend/.gitignore ──
+.env
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# ── frontend/.env.local ──
+NEXT_PUBLIC_API_URL=http://localhost:8006
+
+# ── frontend/.gitignore ──
+.env.local
+node_modules/
+.next/
+out/
+
+# ── frontend/app/layout.tsx ──
+import type { Metadata } from "next";
+import { Inter, Geist_Mono } from "next/font/google";
+import "./globals.css";
+import LayoutWrapper from "@/components/LayoutWrapper";
+
+const inter = Inter({
+  variable: "--font-inter",
+  subsets: ["latin", "vietnamese"],
+});
+
+const geistMono = Geist_Mono({
+  variable: "--font-geist-mono",
+  subsets: ["latin"],
+});
+
+export const metadata: Metadata = {
+  title: "Reco4Student – Gợi ý đồ cũ thông minh",
+  description: "Hệ thống gợi ý đồ cũ thông minh dựa trên AI, giúp bạn tìm món đồ second-hand phù hợp nhất.",
+};
+
+export default function RootLayout({
+  children,
+}: Readonly<{
+  children: React.ReactNode;
+}>) {
+  return (
+    <html lang="vi" className={`${inter.variable} ${geistMono.variable}`}>
+      <body className="min-h-screen bg-slate-50 text-slate-900 font-sans antialiased">
+        <LayoutWrapper>{children}</LayoutWrapper>
+      </body>
+    </html>
+  );
+}
+
+# ── frontend/app/page.tsx ──
+"use client";
+
+import { useState, useEffect, useCallback } from "react";
+import SearchBar from "@/components/SearchBar";
+import ProductCard from "@/components/ProductCard";
+import SectionTitle from "@/components/SectionTitle";
+import SwipeDeck from "@/components/SwipeDeck";
+import { SkeletonRow, EmptyState } from "@/components/Skeleton";
+import { api, type HomeFeed } from "@/lib/api";
+
+const USER_ID = "U00001";
+
+function ScrollRow({ children }: { children: React.ReactNode }) {
+  return (
+    <div className="flex gap-4 overflow-x-auto pb-2 scrollbar-hide -mx-4 px-4">
+      {children}
+    </div>
+  );
+}
+
+export default function HomePage() {
+  const [feed, setFeed] = useState<HomeFeed | null>(null);
+  const [feedLoading, setFeedLoading] = useState(true);
+  const [searchResults, setSearchResults] = useState<{ query: string; results: any[]; parsed: any } | null>(null);
+  const [searchLoading, setSearchLoading] = useState(false);
+
+  const loadFeed = useCallback(async () => {
+    try {
+      const data = await api.homeFeed(USER_ID);
+      setFeed(data);
+    } catch (e) {
+      console.error("Failed to load feed", e);
+    } finally {
+      setFeedLoading(false);
+    }
+  }, []);
+
+  useEffect(() => { loadFeed(); }, [loadFeed]);
+
+  const handleSearch = async (query: string) => {
+    setSearchLoading(true);
+    setSearchResults(null);
+    try {
+      const result = await api.chat(query, USER_ID);
+      setSearchResults({ query: result.query, results: result.results, parsed: result.parsed });
+    } catch (e) {
+      console.error("Search failed", e);
+    } finally {
+      setSearchLoading(false);
+    }
+  };
+
+  return (
+    <main className="max-w-7xl mx-auto px-4 py-6 space-y-10">
+      {/* Hero */}
+      <div className="text-center pt-4 pb-2">
+        <h1 className="text-3xl md:text-4xl font-bold text-slate-900 mb-2 tracking-tight">
+          Tìm đồ cũ <span className="text-primary">thông minh</span> hơn
+        </h1>
+        <p className="text-slate-400 mb-6 text-sm md:text-base">
+          AI gợi ý sản phẩm second-hand phù hợp với nhu cầu của bạn
+        </p>
+        <SearchBar onSearch={handleSearch} />
+
+        {searchLoading && (
+          <div className="mt-4 text-slate-400 text-sm animate-pulse">🔍 Đang tìm kiếm...</div>
+        )}
+
+        {searchResults && !searchLoading && (
+          <div className="mt-6 text-left max-w-3xl mx-auto">
+            <p className="text-sm text-slate-500 mb-3">
+              Tìm thấy <b className="text-slate-800">{searchResults.results.length}</b> kết quả cho &ldquo;{searchResults.query}&rdquo;
+            </p>
+            <div className="flex flex-wrap gap-1.5 mb-4">
+              {searchResults.parsed.category && (
+                <span className="px-2.5 py-1 bg-blue-50 text-blue-700 rounded-full text-xs font-medium">
+                  📂 {searchResults.parsed.category}
+                </span>
+              )}
+              {searchResults.parsed.budget && (
+                <span className="px-2.5 py-1 bg-emerald-50 text-emerald-700 rounded-full text-xs font-medium">
+                  💰 {(searchResults.parsed.budget / 1_000_000).toFixed(0)} triệu
+                </span>
+              )}
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
+              {searchResults.results.map((item: any) => (
+                <ProductCard key={item.item_id} item={item} showReasons showDealScore />
+              ))}
+            </div>
+            {searchResults.results.length > 0 && (
+              <div className="text-center mt-4">
+                <button
+                  onClick={() => setSearchResults(null)}
+                  className="text-sm text-slate-400 hover:text-slate-600 underline transition"
+                >
+                  ✕ Đóng kết quả tìm kiếm
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Swipe Deck */}
+      {feedLoading && (
+        <section>
+          <SectionTitle title="Gợi ý hôm nay" subtitle="Vuốt để khám phá" icon="🔥" />
+          <div className="flex justify-center py-16">
+            <div className="animate-pulse text-slate-400 text-sm">Đang tải gợi ý...</div>
+          </div>
+        </section>
+      )}
+      {!feedLoading && feed?.recommended && feed.recommended.length > 0 && (
+        <section>
+          <SectionTitle title="Gợi ý hôm nay" subtitle="Vuốt để khám phá" icon="🔥" />
+          <SwipeDeck items={feed.recommended} userId={USER_ID} onSwiped={() => loadFeed()} />
+        </section>
+      )}
+
+      {/* Dành cho bạn */}
+      {feedLoading && <SkeletonRow count={4} />}
+      {!feedLoading && feed?.recommended && feed.recommended.length > 0 && (
+        <section>
+          <SectionTitle title="Dành cho bạn" subtitle="Dựa trên sở thích của bạn" icon="⭐" />
+          <ScrollRow>
+            {feed.recommended.map((item) => (
+              <div key={item.item_id} className="min-w-[240px] max-w-[240px] flex-shrink-0">
+                <ProductCard item={item} showReasons showDealScore />
+              </div>
+            ))}
+          </ScrollRow>
+        </section>
+      )}
+
+      {/* Mới đăng */}
+      {feedLoading && <SkeletonRow count={4} />}
+      {!feedLoading && feed?.recently_added && feed.recently_added.length > 0 && (
+        <section>
+          <SectionTitle title="Mới đăng" subtitle="Sản phẩm mới nhất từ các nguồn" icon="🆕" />
+          <ScrollRow>
+            {feed.recently_added.map((item) => (
+              <div key={item.item_id} className="min-w-[240px] max-w-[240px] flex-shrink-0">
+                <ProductCard item={item} />
+              </div>
+            ))}
+          </ScrollRow>
+        </section>
+      )}
+
+      {/* Xu hướng */}
+      {feedLoading && <SkeletonRow count={4} />}
+      {!feedLoading && feed?.trending && feed.trending.length > 0 && (
+        <section>
+          <SectionTitle title="Xu hướng" subtitle="Sản phẩm đang được quan tâm" icon="📈" />
+          <ScrollRow>
+            {feed.trending.map((item) => (
+              <div key={item.item_id} className="min-w-[240px] max-w-[240px] flex-shrink-0">
+                <ProductCard item={item} />
+              </div>
+            ))}
+          </ScrollRow>
+        </section>
+      )}
+
+      {/* Gần bạn */}
+      {feedLoading && <SkeletonRow count={4} />}
+      {!feedLoading && feed?.nearby && feed.nearby.length > 0 && (
+        <section>
+          <SectionTitle title="Gần bạn" subtitle="Sản phẩm gần vị trí của bạn" icon="📍" />
+          <ScrollRow>
+            {feed.nearby.map((item) => (
+              <div key={item.item_id} className="min-w-[240px] max-w-[240px] flex-shrink-0">
+                <ProductCard item={item} />
+              </div>
+            ))}
+          </ScrollRow>
+        </section>
+      )}
+
+      {/* Empty state */}
+      {!feedLoading && !feed && (
+        <EmptyState icon="📭" message="Không thể tải dữ liệu. Vui lòng thử lại sau." action="Thử lại" />
+      )}
+    </main>
+  );
+}
+
+# ── frontend/app/dashboard/page.tsx ──
+"use client";
+
+import { useState, useEffect } from "react";
+import { api, type DashboardStats } from "@/lib/api";
+import {
+  BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid,
+} from "recharts";
+
+export default function DashboardPage() {
+  const [stats, setStats] = useState<DashboardStats | null>(null);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    api.dashboardStats()
+      .then((data) => { setStats(data); setLoading(false); })
+      .catch((e) => { console.error(e); setLoading(false); });
+  }, []);
+
+  if (loading) return <div className="text-center py-20 text-slate-400">Đang tải...</div>;
+  if (!stats) return <div className="text-center py-20 text-slate-400">Không thể tải dữ liệu</div>;
+
+  const cards = [
+    { label: "Tổng người dùng", value: stats.total_users, icon: "👥", color: "bg-blue-50 text-blue-700" },
+    { label: "Tổng sản phẩm", value: stats.total_items, icon: "📦", color: "bg-emerald-50 text-emerald-700" },
+    { label: "Lượt tương tác", value: stats.total_interactions, icon: "🖱️", color: "bg-purple-50 text-purple-700" },
+    { label: "Lượt recommend", value: stats.total_recommendations, icon: "⭐", color: "bg-amber-50 text-amber-700" },
+    { label: "Phản hồi", value: stats.total_feedback, icon: "💬", color: "bg-pink-50 text-pink-700" },
+  ];
+
+  const catData = stats.top_categories.map((c) => ({ name: c._id, count: c.count }));
+  const eventData = stats.event_distribution.map((e) => ({ name: e._id, count: e.count }));
+  const sourceData = stats.source_distribution.map((s) => ({ name: s._id, count: s.count }));
+
+  return (
+    <div className="max-w-7xl mx-auto px-4 py-6">
+      <h1 className="text-2xl font-bold text-slate-900 mb-6 tracking-tight">📊 Dashboard quản trị</h1>
+
+      {/* Stat cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-5 gap-4 mb-8">
+        {cards.map((card) => (
+          <div key={card.label} className={`rounded-2xl p-5 ${card.color} shadow-sm border border-slate-100`}>
+            <span className="text-3xl">{card.icon}</span>
+            <p className="text-2xl font-bold mt-2">{card.value.toLocaleString()}</p>
+            <p className="text-xs mt-1 opacity-80">{card.label}</p>
+          </div>
+        ))}
+      </div>
+
+      {/* Charts */}
+      <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-6">
+        <div className="bg-white p-5 rounded-2xl shadow-sm border border-slate-200">
+          <h3 className="font-semibold text-slate-800 mb-4">📂 Top danh mục</h3>
+          <ResponsiveContainer width="100%" height={250}>
+            <BarChart data={catData}>
+              <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" />
+              <XAxis dataKey="name" tick={{ fontSize: 11 }} />
+              <YAxis tick={{ fontSize: 11 }} />
+              <Tooltip />
+              <Bar dataKey="count" fill="#6366f1" radius={[4, 4, 0, 0]} />
+            </BarChart>
+          </ResponsiveContainer>
+        </div>
+
+        <div className="bg-white p-5 rounded-2xl shadow-sm border border-slate-200">
+          <h3 className="font-semibold text-slate-800 mb-4">🔄 Sự kiện người dùng</h3>
+          <ResponsiveContainer width="100%" height={250}>
+            <BarChart data={eventData}>
+              <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" />
+              <XAxis dataKey="name" tick={{ fontSize: 11 }} />
+              <YAxis tick={{ fontSize: 11 }} />
+              <Tooltip />
+              <Bar dataKey="count" fill="#10b981" radius={[4, 4, 0, 0]} />
+            </BarChart>
+          </ResponsiveContainer>
+        </div>
+
+        <div className="bg-white p-5 rounded-2xl shadow-sm border border-slate-200">
+          <h3 className="font-semibold text-slate-800 mb-4">🔗 Nguồn dữ liệu</h3>
+          <ResponsiveContainer width="100%" height={250}>
+            <BarChart data={sourceData}>
+              <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" />
+              <XAxis dataKey="name" tick={{ fontSize: 11 }} />
+              <YAxis tick={{ fontSize: 11 }} />
+              <Tooltip />
+              <Bar dataKey="count" fill="#f59e0b" radius={[4, 4, 0, 0]} />
+            </BarChart>
+          </ResponsiveContainer>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+# ── frontend/app/item/[id]/page.tsx ──
+"use client";
+
+import { useState, useEffect } from "react";
+import Link from "next/link";
+import { api } from "@/lib/api";
+import ReasonChips from "@/components/ReasonChips";
+
+function formatPrice(price: number | string): string {
+  const n = typeof price === "string" ? parseFloat(price.replace(/[^\d]/g, "")) : price;
+  if (!n) return String(price);
+  return new Intl.NumberFormat("vi-VN").format(n) + "₫";
+}
+
+export default function ItemDetailPage({ params }: { params: Promise<{ id: string }> }) {
+  const [item, setItem] = useState<any>(null);
+  const [loading, setLoading] = useState(true);
+  const [selectedImage, setSelectedImage] = useState(0);
+  const [itemId, setItemId] = useState<string>("");
+
+  useEffect(() => {
+    params.then((p) => setItemId(p.id));
+  }, [params]);
+
+  useEffect(() => {
+    if (!itemId) return;
+    api.getItem(itemId)
+      .then((data) => { setItem(data); setLoading(false); })
+      .catch(() => setLoading(false));
+  }, [itemId]);
+
+  if (loading) return <div className="text-center py-20 text-slate-400">Đang tải...</div>;
+  if (!item) return <div className="text-center py-20 text-slate-400">Không tìm thấy sản phẩm</div>;
+
+  const images = item.images?.length ? item.images : ["/placeholder.svg"];
+  // Deterministic CO₂ based on item_id to keep value consistent across renders
+  const co2Saved = Math.floor((Array.from(itemId).reduce((acc, c) => acc + c.charCodeAt(0), 0) % 140) + 10);
+
+  return (
+    <div className="max-w-4xl mx-auto px-4 py-6">
+      <Link href="/" className="inline-flex items-center gap-1 text-sm text-slate-400 hover:text-primary transition mb-4">
+        <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
+        </svg>
+        Quay lại
+      </Link>
+
+      <div className="rounded-3xl border border-slate-200 bg-white shadow-sm overflow-hidden">
+        {/* Image gallery */}
+        <div className="p-4 md:p-6">
+          <div className="aspect-[16/10] bg-slate-100 rounded-2xl overflow-hidden mb-3">
+            <img src={images[selectedImage]} alt={item.title} className="w-full h-full object-cover" loading="lazy" />
+          </div>
+          {images.length > 1 && (
+            <div className="flex gap-2 overflow-x-auto pb-2">
+              {images.map((img: string, i: number) => (
+                <button
+                  key={i}
+                  onClick={() => setSelectedImage(i)}
+                  className={`w-16 h-16 rounded-lg overflow-hidden border-2 flex-shrink-0 transition ${
+                    i === selectedImage ? "border-primary" : "border-transparent hover:border-slate-300"
+                  }`}
+                >
+                  <img src={img} alt="" className="w-full h-full object-cover" loading="lazy" />
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Info */}
+        <div className="px-5 md:px-6 pb-6">
+          <h1 className="text-xl md:text-2xl font-bold text-slate-900 tracking-tight">{item.title}</h1>
+          <p className="text-2xl md:text-3xl font-bold text-primary mt-2">{formatPrice(item.price)}</p>
+
+          <div className="flex flex-wrap gap-2 mt-4">
+            <span className="px-3 py-1 bg-blue-50 text-blue-700 rounded-full text-xs font-medium">📂 {item.category}</span>
+            {item.condition && (
+              <span className="px-3 py-1 bg-slate-100 text-slate-600 rounded-full text-xs font-medium">📋 {item.condition}</span>
+            )}
+            <span className="px-3 py-1 bg-slate-100 text-slate-600 rounded-full text-xs font-medium">📍 {item.location || "Toàn quốc"}</span>
+            <span className="px-3 py-1 bg-slate-100 text-slate-600 rounded-full text-xs font-medium">🔗 {item.source}</span>
+          </div>
+
+          {/* Reasons */}
+          <div className="mt-5 p-4 bg-gradient-to-r from-purple-50 to-blue-50 rounded-2xl border border-purple-100">
+            <p className="text-sm font-semibold text-slate-800 mb-2">⭐ Tại sao gợi ý món này?</p>
+            <ReasonChips reasons={[
+              "Phù hợp với sở thích của bạn",
+              "Giá phù hợp với bạn",
+              "Người dùng tương tự cũng quan tâm",
+            ]} />
+          </div>
+
+          {/* Sustainability */}
+          <div className="mt-4 p-4 bg-emerald-50 rounded-2xl border border-emerald-100">
+            <p className="text-sm font-semibold text-emerald-800 mb-1">🌱 Tác động môi trường</p>
+            <p className="text-sm text-emerald-700">
+              Mua lại món này giúp giảm rác thải điện tử và tiết kiệm tài nguyên.
+              Tiết kiệm <b>{co2Saved}kg CO₂</b> so với mua mới.
+            </p>
+          </div>
+
+          {/* Description */}
+          {item.description && (
+            <div className="mt-5">
+              <h3 className="text-sm font-semibold text-slate-800 mb-2">Mô tả</h3>
+              <p className="text-sm text-slate-600 leading-relaxed whitespace-pre-wrap">{item.description}</p>
+            </div>
+          )}
+
+          {/* Actions */}
+          <div className="mt-6 flex flex-col sm:flex-row gap-3">
+            <a
+              href={item.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="flex-1 text-center px-6 py-3 bg-primary text-white rounded-xl font-medium hover:bg-indigo-700 transition"
+            >
+              🔗 Xem bài gốc
+            </a>
+            <button
+              onClick={() => api.feedback("U00001", item.item_id, "like", item.url)}
+              className="px-6 py-3 bg-emerald-50 text-emerald-600 rounded-xl font-medium hover:bg-emerald-100 transition"
+            >
+              ♥ Thích
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+# ── frontend/components/AIChat.tsx ──
+"use client";
+
+import { useState, useRef, useEffect } from "react";
+import SearchBar from "./SearchBar";
+import ProductCard from "./ProductCard";
+import Link from "next/link";
+import { api, type ChatResult } from "@/lib/api";
+
+const USER_ID = "U00001";
+
+interface Message {
+  role: "user" | "assistant";
+  content: string;
+  results?: ChatResult["results"];
+  parsed?: ChatResult["parsed"];
+}
+
+export default function AIChat() {
+  const [open, setOpen] = useState(false);
+  const [messages, setMessages] = useState<Message[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [context, setContext] = useState<Record<string, unknown> | undefined>(undefined);
+  const listRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (open && messages.length === 0) {
+      const welcome: Message = {
+        role: "assistant",
+        content: "Chào bạn! Tôi là trợ lý mua sắm AI. Hãy cho tôi biết bạn cần gì?\n\n💡 **Ví dụ:**\n- \"Cần laptop 8 triệu\"\n- \"Tìm sách giáo trình\"\n- \"Tôi là sinh viên CNTT\"",
+      };
+      setMessages([welcome]);
+    }
+  }, [open, messages.length]);
+
+  useEffect(() => {
+    if (listRef.current) {
+      listRef.current.scrollTop = listRef.current.scrollHeight;
+    }
+  }, [messages]);
+
+  const handleSearch = async (query: string) => {
+    const userMsg: Message = { role: "user", content: query };
+    setMessages((prev) => [...prev, userMsg]);
+    setLoading(true);
+
+    try {
+      const result = await api.chat(query, USER_ID, context);
+      setContext(result.context as Record<string, unknown>);
+
+      const assistantMsg: Message = {
+        role: "assistant",
+        content: result.message,
+        results: result.results,
+        parsed: result.parsed,
+      };
+      setMessages((prev) => [...prev, assistantMsg]);
+    } catch (e) {
+      const errMsg: Message = {
+        role: "assistant",
+        content: "❌ Rất tiếc, không thể tìm kiếm ngay lúc này. Vui lòng thử lại sau!",
+      };
+      setMessages((prev) => [...prev, errMsg]);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <>
+      <button
+        onClick={() => setOpen(!open)}
+        className="fixed bottom-4 right-4 md:bottom-6 md:right-6 bg-primary text-white p-4 rounded-full shadow-lg hover:bg-indigo-700 hover:scale-110 transition-all z-50"
+        aria-label="AI Copilot"
+      >
+        {open ? "✕" : "💬"}
+      </button>
+
+      {open && (
+        <div className="fixed bottom-20 right-4 md:bottom-24 md:right-6 w-[calc(100vw-2rem)] max-w-lg md:w-[32rem] bg-white rounded-2xl shadow-2xl border border-slate-200 flex flex-col z-50 overflow-hidden" style={{ maxHeight: "min(42rem, 85vh)" }}>
+          {/* Header */}
+          <div className="bg-primary text-white px-5 py-4 flex items-center justify-between flex-shrink-0">
+            <div className="flex items-center gap-3">
+              <span className="text-2xl">🤖</span>
+              <div>
+                <span className="font-semibold">AI Shopping Copilot</span>
+                <p className="text-xs text-white/70 mt-0.5">Trò chuyện để tìm đồ cũ phù hợp</p>
+              </div>
+            </div>
+            <button onClick={() => setOpen(false)} className="text-white/70 hover:text-white transition text-lg">✕</button>
+          </div>
+
+          {/* Messages */}
+          <div ref={listRef} className="flex-1 overflow-y-auto px-5 py-4 space-y-4" style={{ maxHeight: "24rem" }}>
+            {messages.map((msg, i) => (
+              <div key={i}>
+                {msg.role === "user" ? (
+                  <div className="flex justify-end">
+                    <div className="bg-primary/10 text-slate-800 rounded-2xl rounded-br-md px-4 py-2.5 max-w-[85%] text-sm whitespace-pre-wrap">
+                      {msg.content}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="flex justify-start">
+                    <div className="bg-slate-100 text-slate-700 rounded-2xl rounded-bl-md px-4 py-2.5 max-w-[90%] text-sm whitespace-pre-wrap">
+                      {msg.content}
+                    </div>
+                  </div>
+                )}
+
+                {/* Results inline */}
+                {msg.results && msg.results.length > 0 && (
+                  <div className="mt-3 ml-2 space-y-2">
+                    {msg.results.slice(0, 3).map((item) => (
+                      <Link
+                        key={item.item_id}
+                        href={`/item/${item.item_id}`}
+                        className="flex items-center gap-3 bg-white rounded-xl border border-slate-200 p-3 hover:border-primary hover:shadow-sm transition-all"
+                      >
+                        <div className="w-16 h-16 rounded-lg bg-slate-100 overflow-hidden flex-shrink-0">
+                          <img src={item.images?.[0] || "/placeholder.svg"} alt="" className="w-full h-full object-cover" loading="lazy" />
+                        </div>
+                        <div className="flex-1 min-w-0">
+                          <p className="text-sm font-medium text-slate-800 line-clamp-1">{item.title}</p>
+                          <p className="text-primary font-bold text-sm mt-0.5">
+                            {new Intl.NumberFormat("vi-VN").format(typeof item.price === "string" ? parseFloat(item.price.replace(/[^\d]/g, "")) : item.price)}₫
+                          </p>
+                          <div className="flex items-center gap-2 mt-0.5">
+                            <span className="text-[11px] text-slate-400">{item.location || "Toàn quốc"}</span>
+                            {item.deal_score && (
+                              <span className="text-[11px] font-semibold text-emerald-600">{item.deal_score} điểm</span>
+                            )}
+                          </div>
+                          {item.reasons && item.reasons.length > 0 && (
+                            <div className="flex flex-wrap gap-1 mt-1.5">
+                              {item.reasons.slice(0, 2).map((reason, ri) => (
+                                <span key={ri} className="text-[10px] bg-emerald-50 text-emerald-700 px-1.5 py-0.5 rounded-full">
+                                  ✓ {reason}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      </Link>
+                    ))}
+                    {msg.results.length > 3 && (
+                      <p className="text-xs text-slate-400 text-center pt-1">
+                        + {msg.results.length - 3} kết quả khác
+                      </p>
+                    )}
+                  </div>
+                )}
+              </div>
+            ))}
+
+            {loading && (
+              <div className="flex justify-start">
+                <div className="bg-slate-100 rounded-2xl rounded-bl-md px-4 py-3">
+                  <span className="inline-flex gap-1">
+                    <span className="w-2 h-2 bg-slate-400 rounded-full animate-bounce" style={{ animationDelay: "0ms" }} />
+                    <span className="w-2 h-2 bg-slate-400 rounded-full animate-bounce" style={{ animationDelay: "150ms" }} />
+                    <span className="w-2 h-2 bg-slate-400 rounded-full animate-bounce" style={{ animationDelay: "300ms" }} />
+                  </span>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Input */}
+          <div className="border-t border-slate-200 px-4 py-3 flex-shrink-0">
+            <SearchBar onSearch={handleSearch} placeholder="Nhập nhu cầu của bạn..." />
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
+# ── frontend/components/LayoutWrapper.tsx ──
+"use client";
+
+import { usePathname } from "next/navigation";
+import Navbar from "./Navbar";
+import AIChat from "./AIChat";
+
+export default function LayoutWrapper({ children }: { children: React.ReactNode }) {
+  const pathname = usePathname();
+  const isDashboard = pathname === "/dashboard";
+
+  return (
+    <>
+      <Navbar />
+      <main className="flex-1">{children}</main>
+      <footer className="border-t border-slate-200 bg-white py-6 mt-12">
+        <div className="max-w-7xl mx-auto px-4 text-center text-slate-400 text-sm">
+          © 2026 <span className="text-primary">Reco</span><span className="text-secondary">4Student</span> – Gợi ý đồ cũ thông minh cho sinh viên
+        </div>
+      </footer>
+      {!isDashboard && <AIChat />}
+    </>
+  );
+}
+
+# ── frontend/components/Navbar.tsx ──
+"use client";
+
+import Link from "next/link";
+import { usePathname } from "next/navigation";
+import { useState } from "react";
+
+function NavLink({ href, active, children }: { href: string; active: boolean; children: React.ReactNode }) {
+  return (
+    <Link
+      href={href}
+      className={`text-sm font-medium transition ${
+        active ? "text-primary" : "text-slate-500 hover:text-primary"
+      }`}
+    >
+      {children}
+    </Link>
+  );
+}
+
+export default function Navbar() {
+  const pathname = usePathname();
+  const [mobileOpen, setMobileOpen] = useState(false);
+
+  return (
+    <header className="sticky top-0 z-50 bg-white/80 backdrop-blur-md border-b border-slate-200">
+      <div className="max-w-7xl mx-auto px-4 h-14 md:h-16 flex items-center justify-between">
+        <Link href="/" className="flex items-center gap-2 flex-shrink-0">
+          <span className="text-xl md:text-2xl">♻️</span>
+          <span className="text-base md:text-xl font-bold tracking-tight">
+            <span className="text-primary">Reco</span>
+            <span className="text-secondary">4Student</span>
+          </span>
+        </Link>
+
+        <nav className="hidden md:flex items-center gap-6">
+          <NavLink href="/" active={pathname === "/"}>Trang chủ</NavLink>
+          <NavLink href="/dashboard" active={pathname === "/dashboard"}>Dashboard</NavLink>
+        </nav>
+
+        <button
+          onClick={() => setMobileOpen(!mobileOpen)}
+          className="md:hidden p-2 text-slate-500 hover:text-primary transition"
+          aria-label="Menu"
+        >
+          <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            {mobileOpen ? (
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+            ) : (
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 6h16M4 12h16M4 18h16" />
+            )}
+          </svg>
+        </button>
+      </div>
+
+      {mobileOpen && (
+        <div className="md:hidden border-t border-slate-200 bg-white px-4 py-3 flex flex-col gap-3">
+          <NavLink href="/" active={pathname === "/"}>Trang chủ</NavLink>
+          <NavLink href="/dashboard" active={pathname === "/dashboard"}>Dashboard</NavLink>
+        </div>
+      )}
+    </header>
+  );
+}
+
+# ── frontend/components/ProductCard.tsx ──
+"use client";
+
+import Link from "next/link";
+import type { Item, Recommendation } from "@/lib/api";
+import ReasonChips from "./ReasonChips";
+
+interface ProductCardProps {
+  item: Item | Recommendation;
+  variant?: "default" | "swipe";
+  showReasons?: boolean;
+  showDealScore?: boolean;
+}
+
+function formatPrice(price: number | string): string {
+  const n = typeof price === "string" ? parseFloat(price.replace(/[^\d]/g, "")) : price;
+  if (!n) return String(price);
+  return new Intl.NumberFormat("vi-VN").format(n) + "₫";
+}
+
+const CAT_LABELS: Record<string, string> = {
+  "laptop-cu": "Laptop",
+  "dien-thoai-cu": "Điện thoại",
+  "sach-giao-trinh": "Sách",
+  "ban-ghe-hoc-tap": "Bàn ghế",
+  "phu-kien": "Phụ kiện",
+  "do-gia-dung": "Đồ gia dụng",
+};
+
+export default function ProductCard({ item, variant = "default", showReasons = false, showDealScore = false }: ProductCardProps) {
+  const rec = item as Recommendation;
+  const imageUrl = item.images?.[0] || "/placeholder.svg";
+
+  return (
+    <Link href={`/item/${item.item_id}`} className="block group">
+      <div className="rounded-2xl border border-slate-200 bg-white shadow-sm transition-all duration-300 hover:-translate-y-1 hover:shadow-xl overflow-hidden">
+        {/* Zone 1: Image */}
+        <div className="relative h-36 md:h-48 w-full bg-slate-100 overflow-hidden">
+          <img
+            src={imageUrl}
+            alt={item.title}
+            className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+            loading="lazy"
+          />
+          {rec.sustainability && (
+            <span className="absolute top-2 left-2 bg-emerald-100 text-emerald-800 text-[11px] font-medium px-2 py-0.5 rounded-full flex items-center gap-1 shadow-sm">
+              🌱 Tiết kiệm CO₂
+            </span>
+          )}
+          {showDealScore && rec.deal_score !== undefined && (
+            <span className="absolute top-2 right-2 bg-primary text-white text-[11px] font-bold px-2 py-0.5 rounded-full shadow-sm">
+              {Math.round(rec.deal_score)} điểm
+            </span>
+          )}
+          <span className="absolute bottom-2 left-2 bg-white/90 text-slate-700 text-[11px] font-medium px-2 py-0.5 rounded-full shadow-sm">
+            {CAT_LABELS[item.category] || item.category}
+          </span>
+        </div>
+
+        {/* Zone 2: Meta */}
+        <div className="p-3 md:p-4">
+          <h3 className="font-semibold text-slate-800 text-sm leading-snug line-clamp-2 min-h-[2.5rem]">
+            {item.title}
+          </h3>
+          <p className="text-primary font-bold text-base md:text-lg mt-1">{formatPrice(item.price)}</p>
+          <div className="flex items-center gap-1 mt-1.5 text-slate-400 text-xs">
+            <svg className="w-3.5 h-3.5 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z" />
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 11a3 3 0 11-6 0 3 3 0 016 0z" />
+            </svg>
+            <span>{item.location || "Toàn quốc"}</span>
+          </div>
+
+          {/* Zone 3: Reasons */}
+          {variant === "swipe" && rec.reasons && rec.reasons.length > 0 && (
+            <div className="mt-3 text-xs text-slate-400 border-t border-slate-100 pt-2">
+              💡 {rec.reasons[0]}
+            </div>
+          )}
+          {showReasons && rec.reasons && (
+            <div className="mt-2">
+              <ReasonChips reasons={rec.reasons} />
+            </div>
+          )}
+        </div>
+      </div>
+    </Link>
+  );
+}
+
+# ── frontend/components/ReasonChips.tsx ──
+export default function ReasonChips({ reasons }: { reasons: string[] }) {
+  const chips: { label: string; color: string }[] = reasons.map((r) => {
+    if (r.includes("sở thích")) return { label: r, color: "bg-purple-100 text-purple-700" };
+    if (r.includes("tương tự")) return { label: r, color: "bg-blue-100 text-blue-700" };
+    if (r.includes("mới đăng")) return { label: r, color: "bg-emerald-100 text-emerald-700" };
+    if (r.includes("Giá phù hợp")) return { label: r, color: "bg-amber-100 text-amber-700" };
+    if (r.includes("đa dạng")) return { label: r, color: "bg-pink-100 text-pink-700" };
+    if (r.includes("AI")) return { label: r, color: "bg-indigo-100 text-indigo-700" };
+    return { label: r, color: "bg-slate-100 text-slate-600" };
+  });
+
+  return (
+    <div className="flex flex-wrap gap-1.5">
+      {chips.map((c, i) => (
+        <span key={i} className={`px-2 py-0.5 rounded-full text-[11px] font-medium ${c.color}`}>
+          {c.label}
+        </span>
+      ))}
+    </div>
+  );
+}
+
+# ── frontend/components/SearchBar.tsx ──
+"use client";
+
+import { useState, type FormEvent } from "react";
+
+interface SearchBarProps {
+  onSearch: (query: string) => void;
+  placeholder?: string;
+}
+
+export default function SearchBar({ onSearch, placeholder }: SearchBarProps) {
+  const [query, setQuery] = useState("");
+
+  const handleSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    if (query.trim()) onSearch(query.trim());
+  };
+
+  return (
+    <form onSubmit={handleSubmit} className="relative w-full max-w-2xl mx-auto">
+      <input
+        type="text"
+        value={query}
+        onChange={(e) => setQuery(e.target.value)}
+        placeholder={placeholder || "Bạn đang tìm gì? Ví dụ: laptop 8 triệu..."}
+        className="w-full px-5 py-3.5 pr-12 rounded-2xl border border-slate-200 bg-white text-sm placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-primary focus:border-transparent shadow-sm transition"
+      />
+      <button
+        type="submit"
+        className="absolute right-2 top-1/2 -translate-y-1/2 px-4 py-2 bg-primary text-white rounded-xl text-sm font-medium hover:bg-indigo-700 transition"
+      >
+        🔍 Tìm
+      </button>
+    </form>
+  );
+}
+
+# ── frontend/components/SectionTitle.tsx ──
+"use client";
+
+interface SectionTitleProps {
+  title: string;
+  subtitle?: string;
+  icon?: string;
+}
+
+export default function SectionTitle({ title, subtitle, icon }: SectionTitleProps) {
+  return (
+    <div className="mb-4 flex items-end justify-between">
+      <div className="flex items-center gap-2">
+        {icon && <span className="text-xl">{icon}</span>}
+        <div>
+          <h2 className="text-xl font-semibold tracking-tight text-slate-900">{title}</h2>
+          {subtitle && <p className="text-sm text-slate-500">{subtitle}</p>}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+# ── frontend/components/Skeleton.tsx ──
+export function SkeletonCard() {
+  return (
+    <div className="rounded-2xl border border-slate-200 bg-white overflow-hidden animate-pulse">
+      <div className="h-36 md:h-48 bg-slate-200" />
+      <div className="p-3 md:p-4 space-y-2.5">
+        <div className="h-4 bg-slate-200 rounded w-3/4" />
+        <div className="h-5 bg-slate-200 rounded w-1/3" />
+        <div className="h-3 bg-slate-200 rounded w-1/2" />
+        <div className="flex gap-1.5">
+          <div className="h-5 bg-slate-200 rounded-full w-16" />
+          <div className="h-5 bg-slate-200 rounded-full w-20" />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function SkeletonRow({ count = 4 }: { count?: number }) {
+  return (
+    <div className="flex gap-4 overflow-x-auto pb-2 scrollbar-hide">
+      {Array.from({ length: count }).map((_, i) => (
+        <div key={i} className="min-w-[240px] max-w-[240px] flex-shrink-0">
+          <SkeletonCard />
+        </div>
+      ))}
+    </div>
+  );
+}
+
+export function EmptyState({ icon, message, action }: { icon: string; message: string; action?: string }) {
+  return (
+    <div className="flex flex-col items-center justify-center py-16 text-center">
+      <span className="text-4xl mb-3">{icon}</span>
+      <p className="text-sm text-slate-400 max-w-xs">{message}</p>
+      {action && (
+        <button className="mt-4 px-5 py-2 bg-primary text-white rounded-xl text-sm font-medium hover:bg-primary-dark transition">
+          {action}
+        </button>
+      )}
+    </div>
+  );
+}
+
+# ── frontend/components/SwipeDeck.tsx ──
+"use client";
+
+import React, { useState, useRef, useCallback } from "react";
+import TinderCard from "react-tinder-card";
+import type { Recommendation } from "@/lib/api";
+import { api } from "@/lib/api";
+import ProductCard from "./ProductCard";
+import { EmptyState } from "./Skeleton";
+
+interface SwipeDeckProps {
+  items: Recommendation[];
+  userId?: string;
+  onSwiped?: (item: Recommendation, action: string) => void;
+}
+
+export default function SwipeDeck({ items, userId = "U00001", onSwiped }: SwipeDeckProps) {
+  const [currentIndex, setCurrentIndex] = useState(0);
+  const [lastDirection, setLastDirection] = useState<string>();
+  const [isSwiping, setIsSwiping] = useState(false);
+  const childRefs = useRef<(React.RefObject<any>)[]>(
+    Array(items.length).fill(null).map(() => React.createRef())
+  );
+
+  const updateIndex = useCallback((direction: string) => {
+    const action = direction === "right" ? "like" : "skip";
+    const item = items[currentIndex];
+    if (item) {
+      api.feedback(userId, item.item_id, action, item.url).catch(console.error);
+      onSwiped?.(item, action);
+    }
+    setLastDirection(direction);
+    setCurrentIndex((prev) => prev + 1);
+  }, [currentIndex, items, userId, onSwiped]);
+
+  const swiped = useCallback((direction: string, idx: number) => {
+    if (isSwiping) return;
+    setIsSwiping(true);
+    try {
+      updateIndex(direction);
+    } finally {
+      setTimeout(() => setIsSwiping(false), 500);
+    }
+  }, [isSwiping, updateIndex]);
+
+  const outOfFrame = useCallback(() => {}, []);
+
+  const swipe = useCallback((dir: string) => {
+    const ref = childRefs.current[currentIndex];
+    if (ref?.current) {
+      ref.current.swipe(dir);
+    }
+  }, [currentIndex]);
+
+  if (items.length === 0) {
+    return <EmptyState icon="📭" message="Không có gợi ý nào. Hãy quay lại sau!" />;
+  }
+
+  if (currentIndex >= items.length) {
+    return (
+      <div className="flex flex-col items-center py-16">
+        <EmptyState
+          icon="🎉"
+          message="Bạn đã xem hết các gợi ý trong ngày!"
+          action="Xem lại"
+        />
+        <button
+          onClick={() => setCurrentIndex(0)}
+          className="mt-4 px-6 py-2.5 bg-primary text-white rounded-xl text-sm font-medium hover:bg-indigo-700 transition"
+        >
+          Xem lại
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex flex-col items-center">
+      <div className="relative w-full max-w-sm h-[24rem] md:h-[30rem]">
+        {items.slice(currentIndex, currentIndex + 3).map((item, i) => {
+          const idx = currentIndex + i;
+          return (
+            <TinderCard
+              key={item.item_id}
+              ref={childRefs.current[idx]}
+              onSwipe={(dir) => swiped(dir, idx)}
+              onCardLeftScreen={() => outOfFrame()}
+              className="absolute w-full"
+              preventSwipe={["up", "down"]}
+            >
+              <div className="rounded-2xl overflow-hidden shadow-xl border border-slate-200 bg-white">
+                <ProductCard item={item} variant="swipe" showDealScore />
+              </div>
+            </TinderCard>
+          );
+        })}
+      </div>
+
+      {lastDirection && (
+        <p className="mt-4 text-sm text-slate-400">
+          {lastDirection === "right" ? "👍 Đã thích!" : "👎 Đã bỏ qua"}
+        </p>
+      )}
+
+      <div className="flex gap-6 mt-6">
+        <button
+          onClick={() => swipe("left")}
+          className="w-14 h-14 rounded-full bg-red-50 text-red-400 flex items-center justify-center text-2xl shadow-md hover:bg-red-100 hover:shadow-lg hover:scale-110 transition-all"
+          aria-label="Bỏ qua"
+        >
+          ✕
+        </button>
+        <button
+          onClick={() => swipe("right")}
+          className="w-14 h-14 rounded-full bg-emerald-50 text-emerald-500 flex items-center justify-center text-2xl shadow-md hover:bg-emerald-100 hover:shadow-lg hover:scale-110 transition-all"
+          aria-label="Thích"
+        >
+          ♥
+        </button>
+      </div>
+    </div>
+  );
+}

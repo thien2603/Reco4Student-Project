@@ -1,0 +1,5 @@
+fastapi>=0.104.0
+uvicorn[standard]
+pymongo>=4.6
+sentence-transformers>=2.2
+python-dotenv
