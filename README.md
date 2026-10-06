@@ -1,6 +1,7 @@
 # Reco4Student — Gợi ý đồ cũ thông minh
 
 Hệ thống gợi ý sản phẩm đồ cũ (second-hand) cho sinh viên sử dụng **Hybrid Search** ($vectorSearch + $text) và **Collaborative Filtering**, chạy hoàn toàn trên MongoDB Atlas.
+Video trực quan: https://drive.google.com/file/d/1JsvQ4J1WPB9mmgAONVCNFB10Ou_8JBm6/view?usp=drive_link
 
 ## Cấu trúc thư mục
 
